@@ -12,7 +12,7 @@ from typing import Any
 import pandas as pd
 
 from nidan.access.mcp import MCPClient
-from nidan.access.tools import _TOOL_DESCRIPTIONS, _observation
+from nidan.access.tools import TOOL_DESCRIPTIONS, make_observation
 from nidan.config.settings import settings
 from nidan.knowledge.store import KnowledgeStore, model_document
 from nidan.models import Observation, ServiceEdge, ToolError
@@ -108,10 +108,10 @@ class LiveTool:
         case_id: str,
         knowledge_store: KnowledgeStore | None = None,
     ) -> None:
-        if name not in _TOOL_DESCRIPTIONS:
+        if name not in TOOL_DESCRIPTIONS:
             raise ValueError(f"unsupported tool name: {name}")
         self.name = name
-        self.description = _TOOL_DESCRIPTIONS[name]
+        self.description = TOOL_DESCRIPTIONS[name]
         self._clients = clients
         self._case_id = case_id
         self._knowledge = knowledge_store
@@ -246,7 +246,7 @@ class LiveTool:
         payload: Mapping[str, object],
         query: str | None = None,
     ) -> Observation:
-        return _observation(
+        return make_observation(
             case_id=self._case_id,
             kind=kind,
             source=source,
@@ -270,7 +270,7 @@ def build_live_tools(
         raise ToolError("live unified mode requires a team-approved canonical mapping; use siloed live mode")
     return [
         LiveTool(name, clients, case_id=str(case["case_id"]), knowledge_store=knowledge_store)
-        for name in _TOOL_DESCRIPTIONS
+        for name in TOOL_DESCRIPTIONS
     ]
 
 

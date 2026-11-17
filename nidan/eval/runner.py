@@ -26,7 +26,7 @@ from nidan.agent.llm import (
 )
 from nidan.config.settings import settings
 from nidan.data.fixtures import load_fixture_suite
-from nidan.data.rcaeval import _case_identity, _case_labels, load_rcaeval_suite
+from nidan.data.rcaeval import METRIC_FILES, case_identity, case_labels, load_rcaeval_suite
 from nidan.eval.cache import ResultCache
 from nidan.eval.judge import RUBRIC_VERSION, judge_verdict, sample_for_judge
 from nidan.eval.scoring import (
@@ -45,6 +45,8 @@ from nidan.models import CaseResult, GroundTruth, Verdict
 from nidan.verify.validators import validate_remediation
 
 _LOG = structlog.get_logger(__name__)
+# Benchmark file types hashed into a frozen manifest; RCAEval ships only these formats.
+_MANIFEST_SUFFIXES = frozenset({'.json', '.csv', '.txt'})
 
 
 def run_ablation_arm(
@@ -191,7 +193,7 @@ def _run_one_case(
                     continue
                 after_retry = bool(output.get("retry_fired"))
                 for key, value in update.items():
-                    if key in {"observations", "tool_errors", "tool_usage"}:
+                    if key in {"observations", "tool_errors", "reasoning_errors", "tool_usage"}:
                         output[key] = [*output.get(key, []), *value]
                     elif key == "cost_inr":
                         output[key] = float(output.get(key, 0.0)) + float(value)
@@ -238,6 +240,9 @@ def _run_one_case(
                         procedures=[
                             item.payload for item in output.get("observations", []) if item.kind == "knowledge"
                         ],
+                        expected_target=(
+                            output["hypotheses"][0].suspected_service if output.get("hypotheses") else None
+                        ),
                     )
                     final_validation = {"blocked": any(item.severity == "block" for item in findings)}
                     if raw_validation is None:
@@ -265,6 +270,7 @@ def _run_one_case(
                 "raw_validation": raw_validation,
                 "initial_retrieval": initial_retrieval,
                 "tool_errors": list(output.get("tool_errors", [])),
+                "reasoning_errors": list(output.get("reasoning_errors", [])),
                 "tool_usage": list(output.get("tool_usage", [])),
                 "final_validation": final_validation,
                 "candidate_service": hypotheses[0].suspected_service if hypotheses else None,
@@ -389,13 +395,19 @@ def run_retrieval_evaluation() -> dict[str, object]:
     decoy_probes = [
         {
             "query_id": "pool-postmortem-probe",
-            "query": "ledger connection pool timeout pool exhaustion acquire timeout database wait retries bad client pool configuration restored",
+            "query": (
+                "ledger connection pool timeout pool exhaustion acquire timeout database wait retries bad client "
+                "pool configuration restored"
+            ),
             "fault_type": "connection_pool",
             "relevant_ids": ["runbook-ledger-connection_pool"],
         },
         {
             "query_id": "cpu-postmortem-probe",
-            "query": "checkout CPU saturation CPU throttling worker queue growth high CPU slow requests worker release adding worker capacity",
+            "query": (
+                "checkout CPU saturation CPU throttling worker queue growth high CPU slow requests worker "
+                "release adding worker capacity"
+            ),
             "fault_type": "cpu_saturation",
             "relevant_ids": ["runbook-checkout-cpu_saturation"],
         },
@@ -448,18 +460,19 @@ def _prepare_benchmark(root: Path, exposure_records: Sequence[Path] = ()) -> dic
         record = json.loads(path.read_text())
         exposed.update(str(row['case_id']) for row in record.get('cases', []))
         exposure.append({'sha256': _file_digest(path), 'cases': len(record.get('cases', []))})
-    directories = sorted({path.parent for pattern in ('metrics.json', 'metrics.csv', 'metrics.parquet', 'data.csv')
+    directories = sorted({path.parent for pattern in METRIC_FILES
                           for path in root.rglob(pattern)})
     rows = []
     for directory in directories:
         if not directory.resolve().is_relative_to(root):
             raise ValueError('benchmark telemetry must remain inside its root')
-        case_id = _case_identity(directory)
-        dataset, service, fault = _case_labels(case_id)
+        case_id = case_identity(directory)
+        dataset, service, fault = case_labels(case_id)
         group = f'{dataset}/{service}/{fault}'
         files = [
             {'name': path.name, 'bytes': path.stat().st_size, 'sha256': _file_digest(path)}
-            for path in sorted(directory.iterdir()) if path.is_file() and path.suffix in {'.json', '.csv', '.txt', '.parquet'}
+            for path in sorted(directory.iterdir())
+            if path.is_file() and path.suffix in _MANIFEST_SUFFIXES
         ]
         rows.append({'case_id': case_id, 'directory': directory.relative_to(root).as_posix(), 'dataset': dataset,
                      'root_service': service, 'fault_type': fault, 'group': group, 'files': files})
@@ -479,7 +492,8 @@ def _prepare_benchmark(root: Path, exposure_records: Sequence[Path] = ()) -> dic
                 'exposure_records': exposure, 'scope': 'available local cases; no guarantee of full-dataset coverage',
                 'signal_strata': 'root-visible metrics / metric-weak / no detected metric signal; not a causal label'}
     return {'run_id': _run_id(settings.ablation_fingerprint()), 'run_type': 'benchmark_manifest',
-            'protocol': protocol, 'cases': rows, 'manifest_digest': _content_digest({'protocol': protocol, 'cases': rows}),
+            'protocol': protocol, 'cases': rows,
+            'manifest_digest': _content_digest({'protocol': protocol, 'cases': rows}),
             'counts': {part: sum(row['partition'] == part for row in rows) for part in ('development', 'evaluation')}}
 
 
@@ -509,7 +523,7 @@ class _ManifestCases(Sequence):
                 raise ValueError('manifest case escaped benchmark root')
             expected_names = {item['name'] for item in row['files']}
             actual_names = {path.name for path in directory.iterdir()
-                            if path.is_file() and path.suffix in {'.json', '.csv', '.txt', '.parquet'}}
+                            if path.is_file() and path.suffix in _MANIFEST_SUFFIXES}
             if expected_names != actual_names:
                 raise ValueError(f"manifest file inventory changed: {row['case_id']}")
             for item in row['files']:
@@ -540,9 +554,9 @@ class _ManifestCases(Sequence):
 
 def _knowledge_exposure(case: Mapping[str, object], output: Mapping[str, object]) -> dict[str, object]:
     """Measure decoy exposure from private labels after execution without disclosing labels to the agent."""
-    from nidan.knowledge.store import _default_corpus
+    from nidan.knowledge.store import default_corpus
 
-    decoy_ids = {model_document(row)['id'] for row in _default_corpus() if row.get('is_decoy')}
+    decoy_ids = {model_document(row)['id'] for row in default_corpus() if row.get('is_decoy')}
     hits = [item for item in output.get('observations', []) if item.kind == 'knowledge']
     exposed = {item.observation_id for item in hits if item.payload.get('id') in decoy_ids}
     hypotheses = output.get('hypotheses', [])
@@ -657,7 +671,11 @@ def _main(argv: Sequence[str] | None = None) -> None:
         if arguments.manifest:
             cases = _ManifestCases(arguments.case_directory, json.loads(arguments.manifest.read_text()))
         else:
-            cases = load_rcaeval_suite(arguments.case_directory) if arguments.case_directory else _load_configured_cases()
+            cases = (
+                load_rcaeval_suite(arguments.case_directory)
+                if arguments.case_directory
+                else _load_configured_cases()
+            )
         if arguments.limit is not None:
             if isinstance(cases, _ManifestCases):
                 cases.rows = cases.rows[: arguments.limit]

@@ -1,0 +1,6 @@
+# Store and check out text files with LF endings on every OS.
+# The runner's implementation digest hashes source bytes; with CRLF on Windows checkouts the same
+# code would hash differently than on Linux/macOS, so cache keys and run identity would not match.
+* text=auto eol=lf
+*.sh text eol=lf
+*.py text eol=lf

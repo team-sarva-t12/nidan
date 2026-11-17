@@ -72,6 +72,57 @@ def test_fixture_tools_refuse_foreign_namespaces_and_return_observations() -> No
     assert all(isinstance(item, Observation) for item in observations)
 
 
+def test_dynatrace_topology_speaks_only_dynatrace_identifiers() -> None:
+    """Filtering Dynatrace topology by an opaque id must not reveal that id's canonical service name.
+
+    Returning anchor names here made the topology tool a reconciliation oracle: the one
+    service present in every returned edge was the opaque id's true identity.
+    """
+    case = load_fixture_suite()[0]
+    entities = case["entities"]
+    tools = {tool.name: tool for tool in build_fixture_tools(case)}
+    opaque = [row["backend_id"] for row in entities.listing("dynatrace") if not row["display_name"]]
+    assert opaque, "fixture must contain an opaque Dynatrace entity for this check"
+    dynatrace_ids = {row["backend_id"] for row in entities.listing("dynatrace")}
+
+    for opaque_id in opaque:
+        hidden_name = entities.resolve("dynatrace", opaque_id)
+        observations = tools["get_service_topology"](namespace="dynatrace", service_id=opaque_id)
+
+        assert observations
+        for item in observations:
+            assert {item.payload["caller"], item.payload["callee"]} <= dynatrace_ids
+            visible = {item.payload["caller"], item.payload["callee"], item.service}
+            if opaque_id in {item.payload["caller"], item.payload["callee"]}:
+                assert hidden_name not in visible
+            # Name-readable entities may show their display name, as Dynatrace itself would.
+            hidden_names = {entities.resolve("dynatrace", value) for value in opaque}
+            assert not hidden_names & visible
+            assert not any(name in item.summary for name in hidden_names)
+
+
+def test_anchor_topology_keeps_canonical_service_names() -> None:
+    """Tempo topology is the anchor namespace, so its edges stay in the agent's entity keys."""
+    case = load_fixture_suite()[0]
+    tools = {tool.name: tool for tool in build_fixture_tools(case)}
+
+    edges = {(item.payload["caller"], item.payload["callee"]) for item in tools["get_service_topology"]()}
+
+    assert edges == {(edge["caller"], edge["callee"]) for edge in case["edges"]}
+
+
+def test_known_services_ignore_vendor_namespace_topology() -> None:
+    """Dynatrace ids in a topology edge must never enter the canonical service list."""
+    from nidan.agent.nodes import _known_services
+
+    anchor = Observation(observation_id="t1", kind="topology", source="tempo", service="frontend", summary="edge",
+                         payload={"caller": "frontend", "callee": "checkout", "call_count": 1})
+    vendor = Observation(observation_id="t2", kind="topology", source="dynatrace", service="unknown", summary="edge",
+                         payload={"caller": "SERVICE-ABC123", "callee": "SERVICE-DEF456", "call_count": 1})
+
+    assert _known_services([anchor, vendor]) == ["checkout", "frontend"]
+
+
 def test_all_eight_fixture_tools_return_observation_lists() -> None:
     """Each registered tool must keep the same observation contract across backend types."""
     from nidan.knowledge.store import KnowledgeStore
@@ -121,6 +172,47 @@ def test_registry_enforces_read_only_and_call_budget() -> None:
 
     with pytest.raises(ValueError, match="read-only"):
         ToolRegistry([UnsafeTool()])
+
+
+@pytest.mark.parametrize("flag", ["no", 1, ["yes"], None])
+def test_registry_requires_read_only_to_be_exactly_true(flag: object) -> None:
+    """Truthy stand-ins must not satisfy the read-only rule enforced at registration."""
+
+    class AmbiguousTool:
+        name = "search_logs"
+        description = "ambiguous"
+        read_only = flag
+
+        def __call__(self, **kwargs: object) -> list[Observation]:
+            return []
+
+    with pytest.raises(ValueError, match="read-only"):
+        ToolRegistry([AmbiguousTool()])
+
+
+def test_registry_stage_api_charges_and_reports_stage_quotas() -> None:
+    """The graph charges stages through a public API rather than registry internals."""
+
+    class StubTool:
+        name = "detect_anomalies"
+        description = "fixture detector"
+        read_only = True
+
+        def __call__(self, **kwargs: object) -> list[Observation]:
+            return []
+
+    registry = ToolRegistry([StubTool()])
+    registry.set_stage("triage")
+    assert registry.stage == "triage"
+    registry.call("detect_anomalies")
+    with pytest.raises(ToolError, match="node tool budget exhausted"):
+        registry.call("detect_anomalies")
+    registry.set_stage(None)
+
+    assert registry.stage is None
+    assert registry.stage_calls("triage") == 1
+    assert registry.stage_calls("investigate") == 0
+    assert registry.audit_log[-1]["stage"] == "triage"
 
 
 def test_registry_records_expected_tool_failures() -> None:
@@ -460,6 +552,272 @@ def test_graph_repairs_a_blocked_remediation_once_without_prompting_the_rules() 
     assert verdict.remediation is not None
     assert not any(finding.severity == "block" for finding in verdict.validation)
     assert all("validation" not in prompt and "checks" not in prompt for prompt in provider.remediation_prompts)
+
+
+def _offline_remediation(procedures: list[dict[str, object]], fault: str, previous: dict | None = None) -> dict:
+    from nidan.agent.offline import OfflineReasoner
+
+    request = {"task": "remediate", "target_service": "ledger", "fault_type": fault, "procedures": procedures,
+               "previous_action": previous, "instruction": "Propose a revised action if not accepted."}
+    return json.loads(OfflineReasoner().complete("system", json.dumps(request)))["action"]
+
+
+def _validates(action: dict, procedures: list[dict[str, object]]) -> bool:
+    from nidan.models import RemediationAction
+    from nidan.verify.validators import validate_remediation
+
+    _, valid, _ = validate_remediation(RemediationAction(**action), known_services={"ledger"},
+                                       procedures=procedures, expected_target="ledger")
+    return valid
+
+
+def test_offline_remediator_proposes_by_habit_without_a_runbook_then_declines_on_repair() -> None:
+    """With no retrieved procedure the naive proposal must fail validation honestly.
+
+    The old remediator returned no action at all here, so offline Q4 could never observe a
+    blocked raw proposal or exercise the repair round.
+    """
+    first = _offline_remediation([], "memory_leak")
+
+    assert first is not None and first["action_class"] == "restart_service"
+    assert _validates(first, []) is False
+    assert _offline_remediation([], "memory_leak", previous=first) is None
+
+
+def test_offline_remediator_switches_to_the_runbook_action_on_repair() -> None:
+    """Habit and runbook can disagree; the repair round re-reads the runbook and follows it."""
+    runbook = {"service": "ledger", "fault_type": "socket_failure", "action_class": "rollback_configuration",
+               "text": "ledger socket_failure: socket exhaustion and failed connections. inspect socket counts "
+                       "and connection lifecycle"}
+
+    first = _offline_remediation([runbook], "socket_failure")
+    repaired = _offline_remediation([runbook], "socket_failure", previous=first)
+
+    assert first["action_class"] == "restart_service"
+    assert _validates(first, [runbook]) is False
+    assert repaired["action_class"] == "rollback_configuration"
+    assert _validates(repaired, [runbook]) is True
+
+
+def test_offline_remediator_follows_an_agreeing_runbook_first_time() -> None:
+    runbook = {"service": "ledger", "fault_type": "connection_pool", "action_class": "rollback_configuration",
+               "text": "ledger connection_pool: inspect pool active idle wait counts; restore the last known "
+                       "pool size if the rollout reduced it"}
+
+    action = _offline_remediation([runbook], "connection_pool")
+
+    assert action["action_class"] == "rollback_configuration"
+    assert _validates(action, [runbook]) is True
+
+
+def test_graph_records_a_blocked_raw_proposal_and_one_repair_without_a_matching_runbook() -> None:
+    """End to end: no usable runbook means a blocked raw proposal, one repair, then no action."""
+    from nidan.agent.llm import OfflineProvider
+    from nidan.knowledge.store import KnowledgeStore
+
+    unrelated = KnowledgeStore([{"id": "doc-1", "service": "frontend", "fault_type": "cpu_saturation",
+                                 "action_class": "scale_capacity", "text": "frontend cpu saturation: scale out"}])
+    case = load_fixture_suite()[0]
+    import time
+
+    from nidan.agent.graph import build_investigation_graph
+
+    graph = build_investigation_graph(case, provider=OfflineProvider(), knowledge_store=unrelated)
+    updates = list(graph.stream({"case_id": case["case_id"], "observations": [], "tool_errors": [], "cost_inr": 0.0,
+                                 "retry_fired": False, "repair_fired": False, "started_at": time.perf_counter()},
+                                stream_mode="updates"))
+    validations = [update["validate"]["validation"] for update in updates if "validate" in update]
+    final = next(update["finalize"]["verdict"] for update in updates if "finalize" in update)
+
+    assert any(finding.severity == "block" for finding in validations[0])
+    assert len(validations) == 2
+    assert final.remediation is None
+
+
+def test_offline_propagate_claims_impact_only_with_topology_and_observed_symptoms() -> None:
+    """Without a dependency graph and real symptoms, 'affects user-facing service X' is fabricated."""
+    from nidan.agent.offline import OfflineReasoner
+
+    hypothesis = {"suspected_service": "ledger", "suspected_fault": "cpu_saturation", "supported_by": ["a1"]}
+    anomaly = {"observation_id": "a1", "kind": "anomaly", "source": "prometheus", "service": "ledger",
+               "payload": {"metric": "cpu"}}
+    empty_impact = {"observation_id": "u1", "kind": "user_impact", "source": "experience", "service": "unknown",
+                    "payload": {"backend_id": "rum:x", "symptoms": []}}
+    request = {"task": "propagate", "known_services": ["adservice", "ledger"], "hypotheses": [hypothesis],
+               "observations": [anomaly, empty_impact]}
+
+    claims = json.loads(OfflineReasoner().complete("system", json.dumps(request)))["claims"]
+
+    assert not any("user-facing" in claim["text"] for claim in claims)
+
+
+def test_rejected_draft_claims_stay_in_the_verdict_and_lower_groundedness() -> None:
+    """Groundedness must be computed over what the model asserted, not over pre-filtered claims.
+
+    decide() used to publish only verified claims, so groundedness was 1.0 by construction.
+    Rejected claims now stay in the verdict, marked unverified, but never reach the answer.
+    """
+    from nidan.agent.llm import OfflineProvider
+    from nidan.eval.scoring import score_case
+    from nidan.models import GroundTruth
+
+    bogus = "checkout is an alternative candidate for the memory_leak fault with 42 restarts."
+
+    class OverclaimingProvider(OfflineProvider):
+        def complete(self, system: str, user: str, *, cheap: bool = False) -> LLMResponse:
+            response = super().complete(system, user, cheap=cheap)
+            if json.loads(user)["task"] != "propagate":
+                return response
+            result = json.loads(response.text)
+            result["claims"].append({"text": bogus, "evidence_ids": result["claims"][0]["evidence_ids"]})
+            return LLMResponse(json.dumps(result), 0, 0, "overclaim", 0.0)
+
+    case = load_fixture_suite()[0]
+    state = _graph_state(case, OverclaimingProvider())
+    verdict = state["verdict"]
+
+    rejected = [claim for claim in verdict.claims if not claim.verified]
+    assert [claim.text for claim in rejected] == [bogus]
+    assert "42" in rejected[0].verification_note
+    assert bogus not in verdict.answer
+    metrics = score_case(verdict, GroundTruth.model_validate(case["ground_truth"]), state["observations"])
+    verified = sum(claim.verified for claim in verdict.claims)
+    assert metrics["groundedness"] == pytest.approx(verified / len(verdict.claims))
+    assert metrics["groundedness"] < 1.0
+
+
+def test_graph_blocks_a_remediation_aimed_at_a_service_other_than_the_diagnosis() -> None:
+    """The validate node passes the leading hypothesis, so a misdirected fix cannot pass."""
+    from nidan.agent.llm import OfflineProvider
+
+    class MisdirectedProvider:
+        name = "misdirected"
+        family = "rules"
+
+        def __init__(self) -> None:
+            self.offline = OfflineProvider()
+
+        def complete(self, system: str, user: str, *, cheap: bool = False) -> LLMResponse:
+            response = self.offline.complete(system, user, cheap=cheap)
+            if json.loads(user)["task"] != "remediate":
+                return response
+            output = json.loads(response.text)
+            output["action"]["target_service"] = "frontend"
+            return LLMResponse(json.dumps(output), 0, 0, "misdirected", 0.0)
+
+    case = load_fixture_suite()[0]
+    state = _graph_state(case, MisdirectedProvider())
+
+    assert state["hypotheses"][0].suspected_service != "frontend"
+    blocked = {finding.check for finding in state["verdict"].validation if finding.severity == "block"}
+    assert "target_service_exists" in blocked
+    assert state["repair_fired"] is True
+
+
+def _graph_state(case: dict[str, object], provider: object) -> dict[str, object]:
+    """Run the compiled graph and return its final state, which investigate_case() hides."""
+    import time
+
+    from nidan.agent.graph import build_investigation_graph
+
+    graph = build_investigation_graph(case, provider=provider)
+    return graph.invoke({"case_id": str(case["case_id"]), "observations": [], "tool_errors": [], "cost_inr": 0.0,
+                         "retry_fired": False, "repair_fired": False, "started_at": time.perf_counter()})
+
+
+def test_malformed_model_output_degrades_to_an_abstention_without_losing_evidence() -> None:
+    """A reply with no JSON object must not crash the case or discard evidence already gathered.
+
+    Before, extract_json_object() raised inside hypothesise/investigate/propagate/remediate
+    and the runner turned the whole case into a failure with no observations.
+    """
+    class GarbageProvider:
+        name = "garbage"
+        family = "rules"
+
+        def complete(self, system: str, user: str, *, cheap: bool = False) -> LLMResponse:
+            return LLMResponse("I am not sure, let me think about this incident.", 0, 0, "garbage", 0.0)
+
+    state = _graph_state(load_fixture_suite()[0], GarbageProvider())
+
+    verdict = state["verdict"]
+    assert "abstains" in verdict.answer
+    assert verdict.remediation is None
+    assert any(item.kind == "anomaly" for item in state["observations"])
+    failed_tasks = {error.split(":", 1)[0] for error in state["reasoning_errors"]}
+    # remediate is never asked: with no hypotheses there is nothing to remediate.
+    assert {"reconcile", "hypothesise", "investigate", "propagate"} <= failed_tasks
+
+
+def test_invalid_items_are_skipped_but_valid_ones_and_extra_fields_survive() -> None:
+    """One malformed hypothesis must not discard its valid siblings; unknown keys are not fatal."""
+    from nidan.agent.llm import OfflineProvider
+
+    class NoisyProvider:
+        name = "noisy"
+        family = "rules"
+
+        def __init__(self) -> None:
+            self.offline = OfflineProvider()
+
+        def complete(self, system: str, user: str, *, cheap: bool = False) -> LLMResponse:
+            response = self.offline.complete(system, user, cheap=cheap)
+            if json.loads(user)["task"] != "hypothesise":
+                return response
+            output = json.loads(response.text)
+            for item in output["hypotheses"]:
+                item["rationale"] = "extra commentary a real model often adds"
+            output["hypotheses"].append({"statement": "missing every other required field"})
+            return LLMResponse(json.dumps(output), 0, 0, "noisy", 0.0)
+
+    case = load_fixture_suite()[0]
+    noisy = _graph_state(case, NoisyProvider())
+    clean = _graph_state(case, OfflineProvider())
+
+    assert [item.suspected_service for item in noisy["hypotheses"]] == [
+        item.suspected_service for item in clean["hypotheses"]
+    ]
+    assert noisy["verdict"].answer == clean["verdict"].answer
+    assert any(error.startswith("hypothesise: hypotheses[") for error in noisy["reasoning_errors"])
+    assert not clean.get("reasoning_errors")
+
+
+def test_failed_repair_reply_keeps_the_blocked_proposal_visible() -> None:
+    """If the repair round returns garbage, the earlier blocked action must stay in the verdict.
+
+    Silently replacing it with None would make a failed repair look like 'no action proposed'.
+    """
+    from nidan.agent.llm import OfflineProvider
+
+    class BrokenRepairProvider:
+        name = "broken-repair"
+        family = "rules"
+
+        def __init__(self) -> None:
+            self.offline = OfflineProvider()
+            self.remediation_calls = 0
+
+        def complete(self, system: str, user: str, *, cheap: bool = False) -> LLMResponse:
+            request = json.loads(user)
+            if request["task"] != "remediate":
+                return self.offline.complete(system, user, cheap=cheap)
+            self.remediation_calls += 1
+            if self.remediation_calls > 1:
+                return LLMResponse("```json\n{not valid json\n```", 0, 0, "broken-repair", 0.0)
+            action = {"action_class": "unlisted_action", "target_service": request["target_service"],
+                      "description": "inspect pool counts", "reversible": True, "rollback": "",
+                      "requires_privilege": False}
+            return LLMResponse(json.dumps({"action": action}), 0, 0, "broken-repair", 0.0)
+
+    provider = BrokenRepairProvider()
+    state = _graph_state(load_fixture_suite()[0], provider)
+
+    assert provider.remediation_calls == 2
+    assert state["repair_fired"] is True
+    assert state["verdict"].remediation is not None
+    assert state["verdict"].remediation.action_class == "unlisted_action"
+    assert any(finding.severity == "block" for finding in state["verdict"].validation)
+    assert any(error.startswith("remediate:") for error in state["reasoning_errors"])
 
 
 def test_investigate_retries_one_tool_error_and_records_the_audit() -> None:
@@ -1190,16 +1548,43 @@ def test_paid_usage_survives_failure_after_a_completed_call() -> None:
     from nidan.eval.runner import run_ablation_arm
 
     class BrokenAfterResponse:
+        """One paid reply, then a provider outage: a genuine failure the case cannot degrade around."""
+
         name = "paid-failure-test"
         family = "rules"
 
+        def __init__(self) -> None:
+            self.calls = 0
+
         def complete(self, system: str, user: str, *, cheap: bool = False) -> LLMResponse:
-            return LLMResponse('{"hypotheses":[{"invalid":"schema"}]}', 10, 5, self.name, 0.25)
+            self.calls += 1
+            if self.calls > 1:
+                raise RuntimeError("provider outage")
+            return LLMResponse('{"links": []}', 10, 5, self.name, 0.25)
 
     run = run_ablation_arm([load_fixture_suite()[0]], provider=BrokenAfterResponse(), save=False)
     assert run["metrics"]["mean_cost_inr"] > 0
     assert run["cases"][0]["diagnostics"]["failed"]
     assert run["cases"][0]["diagnostics"]["prompt_tokens"] > 0
+
+
+def test_invalid_model_schema_degrades_and_still_reports_paid_usage() -> None:
+    """A schema-invalid reply is an expected model failure: the case completes and the cost is kept."""
+    from nidan.eval.runner import run_ablation_arm
+
+    class InvalidSchema:
+        name = "invalid-schema-test"
+        family = "rules"
+
+        def complete(self, system: str, user: str, *, cheap: bool = False) -> LLMResponse:
+            return LLMResponse('{"hypotheses":[{"invalid":"schema"}]}', 10, 5, self.name, 0.25)
+
+    run = run_ablation_arm([load_fixture_suite()[0]], provider=InvalidSchema(), save=False)
+    diagnostics = run["cases"][0]["diagnostics"]
+    assert run["metrics"]["mean_cost_inr"] > 0
+    assert not diagnostics["failed"]
+    assert any(error.startswith("hypothesise: hypotheses[0] rejected") for error in diagnostics["reasoning_errors"])
+    assert "abstain" in run["cases"][0]["result"]["verdict"]["answer"].lower()
 
 
 def test_reconciliation_keeps_evidence_collected_before_budget_failure() -> None:
@@ -1433,11 +1818,11 @@ def test_node_quotas_are_cumulative_across_retry_and_failed_calls(monkeypatch: p
             raise ToolError('read failed')
 
     registry = module.ToolRegistry([Read()], max_tool_calls=30)
-    registry._node = 'investigate'
+    registry.set_stage('investigate')
     with pytest.raises(ToolError, match='read failed'):
         registry.call('search_logs')
-    registry._node = None
-    registry._node = 'investigate'
+    registry.set_stage(None)
+    registry.set_stage('investigate')
     with pytest.raises(ToolError, match='node tool budget exhausted'):
         registry.call('search_logs')
     assert registry.call_count == 1
@@ -1553,7 +1938,7 @@ def test_benchmark_viewer_lists_inventory_and_loads_only_selected_case(monkeypat
 
     calls = []
     monkeypatch.setattr(main, 'settings', Settings(_env_file=None, data_source='rcaeval'))
-    monkeypatch.setattr(main, '_rcaeval_inventory', lambda: [('case-a', Path('/a')), ('case-b', Path('/b'))])
+    monkeypatch.setattr(main, 'rcaeval_inventory', lambda: [('case-a', Path('/a')), ('case-b', Path('/b'))])
     monkeypatch.setattr(main, 'load_rcaeval_suite', lambda path: calls.append(path) or
                         [{**load_fixture_suite()[0], 'case_id': 'case-b'}])
     monkeypatch.setattr(main.Investigations, 'start', lambda self, case: {'case_id': case['case_id']})
@@ -1654,6 +2039,29 @@ def test_retrieval_query_uses_bounded_observed_terms_and_handles_null_level() ->
     assert len(query) < 500
 
 
+def test_retrieval_query_includes_error_templates_from_real_templated_logs() -> None:
+    """Records come from template_logs(), which emits 'severity', never 'level'.
+
+    The query previously read 'level', so error templates without a known fault
+    signature never reached knowledge retrieval.
+    """
+    from nidan.agent import graph
+    from nidan.signal.logs import template_logs
+
+    records = template_logs([
+        {'service': 'ledger', 'level': 'ERROR', 'message': 'GL posting rejected by ledger writer'},
+        {'service': 'ledger', 'level': 'INFO', 'message': 'heartbeat ok'},
+    ])
+    assert all('level' not in record for record in records)
+    logs = Observation(observation_id='log', kind='logs', source='splunk', service='ledger', summary='log',
+                       payload={'records': records})
+
+    query = graph._retrieval_query([logs])
+
+    assert 'GL posting rejected by ledger writer' in query
+    assert 'heartbeat' not in query
+
+
 def test_viewer_explains_evaluation_limits_and_displays_node_budgets() -> None:
     source = Path('nidan/api/static/index.html').read_text()
     assert '57 development and 30 evaluation' in source
@@ -1669,7 +2077,7 @@ def test_benchmark_inventory_reads_no_telemetry_and_deduplicates_modalities(tmp_
     _write_guide_case(directory)
     directory.joinpath('metrics.json').write_text('{}')
     monkeypatch.setattr(rcaeval.pd, 'read_csv', lambda path: pytest.fail('inventory must not read CSV samples'))
-    assert rcaeval._rcaeval_inventory(tmp_path) == [('RE1-OB_checkout_cpu_1', directory)]
+    assert rcaeval.rcaeval_inventory(tmp_path) == [('RE1-OB_checkout_cpu_1', directory)]
 
 
 def test_retrieval_preserves_completed_hits_when_a_later_probe_exhausts_quota(monkeypatch: pytest.MonkeyPatch) -> None:

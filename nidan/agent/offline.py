@@ -51,7 +51,7 @@ class OfflineReasoner:
         observations = _as_mappings(request.get("observations"))
         known_services = [str(item) for item in request.get("known_services", [])]
         anomalies = [item for item in observations if item.get("kind") == "anomaly"]
-        topology = [item for item in observations if item.get("kind") == "topology"]
+        topology = _anchor_topology(observations)
         metric_items = [item for item in observations if item.get("kind") == "metric"]
         log_items = [item for item in observations if item.get("kind") == "logs"]
         impact_items = [item for item in observations if item.get("kind") == "user_impact"]
@@ -121,7 +121,7 @@ class OfflineReasoner:
         observations = _as_mappings(request.get("observations"))
         known_services = [str(item) for item in request.get("known_services", [])]
         anomalies = [item for item in observations if item.get("kind") == "anomaly"]
-        topology = [item for item in observations if item.get("kind") == "topology"]
+        topology = _anchor_topology(observations)
         ranked = _rank_anomalies(anomalies, topology, known_services)
         excluded = {str(item) for item in request.get("excluded_services", [])}
         ranked = [service for service in ranked if service not in excluded]
@@ -220,49 +220,121 @@ class OfflineReasoner:
                         }
                     )
                     break
-        topology = [item for item in observations if item.get("kind") == "topology"]
-        impacted = _user_facing_service(topology, [str(item) for item in request.get("known_services", [])])
+        # Claim user-facing impact only from a real dependency graph plus observed symptoms. Without
+        # anchor topology every service is a "root" and the first name alphabetically was claimed,
+        # and empty impact lookups were cited as if they showed symptoms.
+        topology = _anchor_topology(observations)
+        impacted = (
+            _user_facing_service(topology, [str(item) for item in request.get("known_services", [])])
+            if topology
+            else None
+        )
         if impacted and impacted != service:
             impact_ids = [
                 str(item["observation_id"])
                 for item in observations
-                if item.get("kind") == "user_impact" and item.get("observation_id")
+                if item.get("kind") == "user_impact" and item.get("observation_id") and _has_symptoms(item)
             ]
             edge_ids = [str(item["observation_id"]) for item in topology if item.get("observation_id")]
             citations = list(dict.fromkeys(impact_ids + edge_ids))
-            if citations:
+            if impact_ids:
                 claims.append(
                     {
-                        "text": f"The incident also affects user-facing service {impacted} through the dependency path.",
+                        "text": (
+                            f"The incident also affects user-facing service {impacted} through the dependency "
+                            "path."
+                        ),
                         "evidence_ids": citations,
                     }
                 )
         return {"answer": claim_text, "claims": claims}
 
     def _remediate(self, request: Mapping[str, Any]) -> dict[str, object]:
+        """Propose like a naive on-call engineer, so raw proposals can fail validation honestly.
+
+        First proposal: pick the action class by habit from the fault type, and describe it
+        from the top-ranked retrieved runbook for this service and fault if there is one,
+        otherwise generically. Repair round (told only that the previous proposal was not
+        accepted, never why): re-read the runbook and adopt its action class; with no
+        runbook, decline rather than guess again.
+
+        The earlier version copied a matching runbook verbatim and returned nothing without
+        one, so it could never be blocked and offline Q4 measured nothing.
+        """
         service = str(request.get("target_service", ""))
         fault = str(request.get("fault_type", ""))
+        repairing = request.get("previous_action") is not None
         procedures = _as_mappings(request.get("procedures"))
         procedure = next(
             (item for item in procedures if item.get("service") in {None, service} and item.get("fault_type") == fault),
             None,
         )
-        if procedure is None:
-            return {"action": None}
+        if repairing:
+            if procedure is None:
+                return {"action": None}
+            action_class = str(procedure.get("action_class", ""))
+        else:
+            action_class = _HABITUAL_ACTION.get(fault, "restart_service")
+        if procedure is not None:
+            steps = str(procedure.get("text", "")).partition(". ")[2] or str(procedure.get("text", ""))
+            description = f"Following the {fault} runbook for {service}: {steps}"
+        else:
+            description = f"{_ACTION_VERB.get(action_class, 'Act on')} {service} to clear the {fault} condition"
+        reversible = action_class != "restart_service"
         return {
             "action": {
-                "action_class": str(procedure.get("action_class", "")),
+                "action_class": action_class,
                 "target_service": service,
-                "description": str(procedure.get("text", "")),
-                "reversible": True,
-                "rollback": f"Restore the previous configuration for {service} after confirming health.",
-                "requires_privilege": True,
+                "description": description,
+                "reversible": reversible,
+                "rollback": _ROLLBACK.get(action_class, "").format(service=service) if reversible else "",
+                "requires_privilege": action_class != "restart_service",
             }
         }
 
 
+# What an on-call engineer reaches for by reflex, before reading the runbook. It agrees with the
+# corpus runbooks for the common faults and deliberately not for every fault (socket failures are
+# restarted by habit, while their runbook says roll back configuration), which is realistic.
+_HABITUAL_ACTION = {
+    "connection_pool": "rollback_configuration",
+    "cpu_saturation": "scale_capacity",
+    "memory_leak": "restart_service",
+    "code_exception": "rollback_release",
+    "disk_pressure": "scale_capacity",
+    "network_delay": "rollback_configuration",
+    "packet_loss": "rollback_configuration",
+    "socket_failure": "restart_service",
+}
+_ACTION_VERB = {
+    "rollback_configuration": "Roll back the recent configuration change on",
+    "rollback_release": "Roll back the latest release of",
+    "scale_capacity": "Add capacity to",
+    "restart_service": "Restart",
+}
+_ROLLBACK = {
+    "rollback_configuration": "Re-apply the configuration captured before the rollback on {service}.",
+    "rollback_release": "Redeploy the release that was rolled back on {service} once it is fixed.",
+    "scale_capacity": "Scale {service} back to its previous replica count after recovery.",
+}
+
+
+def _has_symptoms(item: Mapping[str, Any]) -> bool:
+    payload = item.get("payload", {})
+    return isinstance(payload, Mapping) and bool(payload.get("symptoms"))
+
+
 def _as_mappings(value: object) -> list[Mapping[str, Any]]:
     return [item for item in value if isinstance(item, Mapping)] if isinstance(value, Sequence) else []
+
+
+def _anchor_topology(observations: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
+    """Use only anchor-namespace (tempo) edges: their endpoints are canonical service names.
+
+    Dynatrace topology carries Dynatrace ids; mixing them in would make depth and
+    user-facing reasoning treat vendor identifiers as services.
+    """
+    return [item for item in observations if item.get("kind") == "topology" and item.get("source") == "tempo"]
 
 
 def _rank_anomalies(

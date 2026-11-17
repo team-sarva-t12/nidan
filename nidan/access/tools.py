@@ -14,7 +14,7 @@ from nidan.models import Observation, ServiceEdge, ToolError
 from nidan.signal.detection import detect_anomalies, normalize_counter_metrics
 from nidan.signal.logs import template_logs
 
-_TOOL_DESCRIPTIONS = {
+TOOL_DESCRIPTIONS = {
     "detect_anomalies": "Find sustained telemetry changes in Prometheus anchor identifiers.",
     "get_service_topology": "Read dependency edges in the selected topology namespace.",
     "list_entities": "List identifiers exposed by one backend without revealing opaque mappings.",
@@ -26,7 +26,7 @@ _TOOL_DESCRIPTIONS = {
 }
 
 
-def _observation(
+def make_observation(
     *,
     case_id: str,
     kind: str,
@@ -37,6 +37,12 @@ def _observation(
     query: str | None = None,
     timestamp: datetime | None = None,
 ) -> Observation:
+    """Build an Observation whose id is a content hash, shared by fixture and live tools.
+
+    The id is derived from the case, kind, source, service and payload with sorted keys and
+    SHA-256, so the same evidence always gets the same id. Claims cite these ids, and cached
+    verdicts must still resolve them in a later process (Python's hash() would not).
+    """
     canonical = json.dumps(
         {"case": case_id, "kind": kind, "source": source, "service": service, "payload": payload},
         sort_keys=True,
@@ -67,10 +73,10 @@ class FixtureTool:
         *,
         knowledge_store: object | None = None,
     ) -> None:
-        if name not in _TOOL_DESCRIPTIONS:
+        if name not in TOOL_DESCRIPTIONS:
             raise ValueError(f"unsupported tool name: {name}")
         self.name = name
-        self.description = _TOOL_DESCRIPTIONS[name]
+        self.description = TOOL_DESCRIPTIONS[name]
         self._case = case
         self._case_id = str(case["case_id"])
         self._entities = case["entities"]
@@ -107,7 +113,7 @@ class FixtureTool:
         anomalies = detect_anomalies(self._case["metrics"])
         selected = [item for item in anomalies if service is None or item.service == service]
         return [
-            _observation(
+            make_observation(
                 case_id=self._case_id,
                 kind="anomaly",
                 source="prometheus",
@@ -121,29 +127,49 @@ class FixtureTool:
         ]
 
     def _get_service_topology(self, **kwargs: object) -> list[Observation]:
+        """Answer in the requested namespace only, so topology cannot translate identifiers for the agent.
+
+        Tempo edges use the Prometheus anchor names, which are the agent's entity keys.
+        Dynatrace edges use Dynatrace service ids, as a real Dynatrace topology would.
+        Returning anchor names for a Dynatrace query let one call reveal an opaque id's
+        service (the name common to every returned edge), which made Q1 unmeasurable.
+        """
         namespace = str(kwargs.get("namespace", "tempo"))
         if namespace not in {"tempo", "dynatrace"}:
             raise ToolError("get_service_topology supports tempo (Prometheus) or dynatrace namespaces")
         backend = "dynatrace" if namespace == "dynatrace" else "prometheus"
-        expected = "list_entities"
         identifier = kwargs.get("service_id")
-        service = None if identifier is None else self._resolve(backend, identifier, expected=expected)
+        service = None if identifier is None else self._resolve(backend, identifier, expected="list_entities")
+        vendor_ids = namespace == "dynatrace" and not settings.unified_mode
         observations = []
         for edge in self._case["edges"]:
             if service is not None and service not in {edge["caller"], edge["callee"]}:
                 continue
             item = ServiceEdge.model_validate(edge)
+            if vendor_ids:
+                item = item.model_copy(
+                    update={
+                        "caller": self._entities.identifier(item.caller, "dynatrace"),
+                        "callee": self._entities.identifier(item.callee, "dynatrace"),
+                    }
+                )
             observations.append(
-                _observation(
+                make_observation(
                     case_id=self._case_id,
                     kind="topology",
                     source=namespace,
-                    service=item.caller,
+                    service=self._display_name("dynatrace", item.caller) if vendor_ids else item.caller,
                     summary=f"{item.caller} depends on {item.callee}",
                     payload=item.model_dump(),
                 )
             )
         return observations
+
+    def _display_name(self, backend: str, backend_id: str) -> str:
+        """Expose a canonical name only where the vendor itself would show one."""
+        if self._entities.method(backend, backend_id) == "name":
+            return str(self._entities.resolve(backend, backend_id))
+        return "unknown"
 
     def _list_entities(self, **kwargs: object) -> list[Observation]:
         backend = str(kwargs.get("backend", "prometheus"))
@@ -157,7 +183,7 @@ class FixtureTool:
                 for service, item in zip(self._case["services"], listing, strict=True)
             ]
         return [
-            _observation(
+            make_observation(
                 case_id=self._case_id,
                 kind="entity",
                 source=backend,
@@ -179,7 +205,7 @@ class FixtureTool:
             else ""
         )
         return [
-            _observation(
+            make_observation(
                 case_id=self._case_id,
                 kind="entity_detail",
                 source="dynatrace",
@@ -198,7 +224,7 @@ class FixtureTool:
             {key: value for key, value in record.items() if key != "service"} for record in template_logs(records)
         ]
         return [
-            _observation(
+            make_observation(
                 case_id=self._case_id,
                 kind="logs",
                 source="splunk",
@@ -230,7 +256,7 @@ class FixtureTool:
             else "unknown"
         )
         return [
-            _observation(
+            make_observation(
                 case_id=self._case_id,
                 kind="metric",
                 source="dynatrace",
@@ -249,7 +275,7 @@ class FixtureTool:
         impacts = [item for item in self._case["impact"] if item["service"] == service]
         symptoms = [{key: value for key, value in item.items() if key != "service"} for item in impacts]
         return [
-            _observation(
+            make_observation(
                 case_id=self._case_id,
                 kind="user_impact",
                 source="experience",
@@ -272,7 +298,7 @@ class FixtureTool:
             raise ToolError("search_knowledge requires a non-empty query")
         results = self._knowledge_store.search(query, service=kwargs.get("service"))
         return [
-            _observation(
+            make_observation(
                 case_id=self._case_id,
                 kind="knowledge",
                 source="knowledge",

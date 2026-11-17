@@ -8,12 +8,5 @@ target-version = "py311"
 # Ruff's defaults (E4, E7, E9, F) plus E501, so the baseline's 120-character limit is actually enforced.
 select = ["E4", "E7", "E9", "F", "E501"]
 
-[tool.ruff.lint.per-file-ignores]
-# Known debt. Reflowing these lines changes the implementation digest
-# that binds the reported October 2026 runs, so fix them in a reviewed code PR, not in repo housekeeping.
-"nidan/agent/offline.py" = ["E501"]
-"nidan/eval/runner.py" = ["E501"]
-"nidan/knowledge/store.py" = ["E501"]
-
 [tool.pytest.ini_options]
 testpaths = ["tests"]

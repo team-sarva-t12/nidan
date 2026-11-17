@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import json
+import math
 import re
 from collections.abc import Iterable, Mapping, Sequence
 
@@ -18,6 +18,22 @@ from nidan.models import (
 _TOKEN = re.compile(r"[a-zA-Z][a-zA-Z0-9_]{2,}")
 _NUMBER = re.compile(r"\b\d+(?:\.\d+)?\b")
 _STOPWORDS = {"after", "before", "from", "that", "this", "with", "were", "when", "where"}
+_TIMESTAMP = re.compile(
+    r"\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?)?(?:Z|[+-]\d{2}:?\d{2})?", re.IGNORECASE
+)
+# The causal-candidate phrasing the scorer ranks; its subject must be grounded like any named entity.
+_CANDIDATE = re.compile(
+    r"(?<![\w-])([\w.:-]+)(?:\s+service)?\s+is\s+(?:the\s+leading\s+(?:root\s+cause|candidate)|"
+    r"an?\s+(?:alternative\s+)?candidate|the\s+root\s+cause)\b",
+    re.IGNORECASE,
+)
+# Narrative glue that appears in correct and fabricated claims alike, so it cannot count as support.
+_NARRATIVE = _STOPWORDS | {
+    "the", "and", "for", "are", "was", "has", "have", "had", "its", "but", "not", "via", "into", "than",
+    "based", "observed", "evidence", "leading", "candidate", "alternative", "root", "cause", "service",
+    "services", "fault", "incident", "also", "affects", "affected", "through", "dependency", "path",
+    "implicated", "code", "user", "facing", "shows", "show", "indicates", "likely", "reached", "rose",
+}
 
 
 def hypothesis_has_evidence(
@@ -56,38 +72,138 @@ def hypothesis_has_evidence(
 
 
 def verify_claims(claims: Sequence[Claim], observations: Sequence[Observation]) -> list[Claim]:
-    """Mark a claim verified only when cited observations exist and contain its discriminating facts."""
+    """Mark a claim verified only when its cited observations contain every checkable fact it states.
+
+    Facts are the entities the claim names (services, vendor ids and metrics seen anywhere in the
+    investigation, plus the subject of any "X is the leading candidate" clause), the numbers it
+    quotes, and the timestamps it quotes. Support comes only from evidence *values*: JSON key
+    names, observation ids, tool queries and timestamp digits are not facts. The previous
+    check accepted any one shared word of the serialised evidence, so a claim blaming the wrong
+    service passed on the key name "service", and a number matched a timestamp's digits.
+
+    When the claim names a metric, its numbers must come from cited evidence about that metric,
+    which catches quoting one metric's figure while citing another metric's observation.
+    """
     by_id = {observation.observation_id: observation for observation in observations}
+    vocabulary, metrics = _entity_vocabulary(observations)
     verified_claims = []
     for claim in claims:
-        cited = [by_id[item] for item in claim.evidence_ids if item in by_id]
         missing = sorted(set(claim.evidence_ids) - set(by_id))
         if not claim.evidence_ids:
-            verified_claims.append(
-                claim.model_copy(update={"verified": False, "verification_note": "no evidence cited"})
-            )
+            verified_claims.append(_judged(claim, False, "no evidence cited"))
             continue
         if missing:
-            verified_claims.append(
-                claim.model_copy(
-                    update={"verified": False, "verification_note": f"unknown observation ids: {', '.join(missing)}"}
-                )
-            )
+            verified_claims.append(_judged(claim, False, f"unknown observation ids: {', '.join(missing)}"))
             continue
-        evidence_text = " ".join(
-            json.dumps(item.model_dump(mode="json"), sort_keys=True, default=str) for item in cited
-        ).lower()
-        numbers = {float(number) for number in _NUMBER.findall(claim.text)}
-        evidence_numbers = {float(number) for number in _NUMBER.findall(evidence_text)}
-        facts_match = numbers <= evidence_numbers
-        terms = {term.lower() for term in _TOKEN.findall(claim.text)} - _STOPWORDS
-        overlap = terms & {term.lower() for term in _TOKEN.findall(evidence_text)}
-        supported = facts_match and (not terms or bool(overlap))
-        note = (
-            "cited observations support the claim" if supported else "cited observations do not support the claim text"
-        )
-        verified_claims.append(claim.model_copy(update={"verified": supported, "verification_note": note}))
+        evidence = [_EvidenceValues.of(by_id[item]) for item in claim.evidence_ids]
+        problems = _unsupported_facts(claim.text, evidence, vocabulary, metrics)
+        if problems:
+            verified_claims.append(_judged(claim, False, "unsupported: " + "; ".join(problems)))
+        else:
+            verified_claims.append(_judged(claim, True, "cited observations support the claim"))
     return verified_claims
+
+
+class _EvidenceValues:
+    """The searchable values of one observation: its text and numbers, never its key names."""
+
+    def __init__(self, text: str, numbers: tuple[float, ...]) -> None:
+        self.text = text
+        self.numbers = numbers
+
+    @classmethod
+    def of(cls, observation: Observation) -> _EvidenceValues:
+        strings: list[str] = []
+        numbers: list[float] = []
+
+        def walk(value: object) -> None:
+            if value is None or isinstance(value, bool):
+                return
+            if isinstance(value, (int, float)):
+                if math.isfinite(value):
+                    numbers.append(float(value))
+            elif isinstance(value, str):
+                strings.append(value)
+                numbers.extend(float(number) for number in _NUMBER.findall(_TIMESTAMP.sub(" ", value)))
+            elif isinstance(value, Mapping):
+                for item in value.values():
+                    walk(item)
+            elif isinstance(value, (list, tuple)):
+                for item in value:
+                    walk(item)
+
+        # The query is how evidence was fetched, not what was observed, so it is excluded.
+        for value in (observation.source, observation.service, observation.summary, observation.payload):
+            walk(value)
+        return cls(" ".join(strings).lower(), tuple(numbers))
+
+
+def _entity_vocabulary(observations: Sequence[Observation]) -> tuple[set[str], set[str]]:
+    """Collect names a claim can refer to: services, vendor ids and metrics seen in this investigation."""
+    names: set[str] = set()
+    metrics: set[str] = set()
+    for item in observations:
+        if item.service and item.service != "unknown":
+            names.add(item.service)
+        for key in ("service", "backend_id", "display_name", "metric"):
+            value = item.payload.get(key)
+            if isinstance(value, str) and value and value != "unknown":
+                names.add(value)
+                if key == "metric":
+                    metrics.add(value)
+        if item.kind == "topology":
+            names.update(str(item.payload.get(key)) for key in ("caller", "callee") if item.payload.get(key))
+    return {name for name in names if len(name) >= 3}, {metric for metric in metrics if len(metric) >= 3}
+
+
+def _mentions(text: str, name: str) -> bool:
+    """Match a whole name, treating '-' as part of a name so 'user' does not match 'user-facing'."""
+    return re.search(rf"(?<![\w-]){re.escape(name.lower())}(?![\w-])", text.lower()) is not None
+
+
+def _unsupported_facts(
+    text: str,
+    evidence: Sequence[_EvidenceValues],
+    vocabulary: set[str],
+    metrics: set[str],
+) -> list[str]:
+    """Return a description of every fact in the claim that its cited evidence does not contain."""
+    problems: list[str] = []
+    all_evidence = " ".join(item.text for item in evidence)
+    named = {name for name in vocabulary if _mentions(text, name)}
+    named.update(match.group(1).rstrip(".:") for match in _CANDIDATE.finditer(text))
+    named = {name for name in named if name.lower() not in _NARRATIVE}
+    absent = sorted(name for name in named if not _mentions(all_evidence, name))
+    if absent:
+        problems.append("names not in cited evidence: " + ", ".join(absent))
+
+    named_metrics = {name for name in named if name in metrics}
+    pools = [item for item in evidence if not named_metrics or any(_mentions(item.text, m) for m in named_metrics)]
+    quoted_numbers = _NUMBER.findall(_TIMESTAMP.sub(" ", text))
+    unmatched = [number for number in quoted_numbers if not any(_same_figure(number, value)
+                                                                for item in pools for value in item.numbers)]
+    if unmatched:
+        problems.append("numbers not in cited evidence: " + ", ".join(unmatched))
+
+    stamps = [stamp for stamp in _TIMESTAMP.findall(text) if stamp.lower() not in all_evidence]
+    if stamps:
+        problems.append("timestamps not in cited evidence: " + ", ".join(stamps))
+
+    if not named and not quoted_numbers:
+        terms = {term.lower() for term in _TOKEN.findall(text)} - _NARRATIVE
+        if not terms & {term.lower() for term in _TOKEN.findall(all_evidence)}:
+            problems.append("no claim content appears in cited evidence")
+    return problems
+
+
+def _same_figure(quoted: str, value: float) -> bool:
+    """A quote matches when the evidence value rounds to it at the quote's stated precision."""
+    decimals = len(quoted.split(".", 1)[1]) if "." in quoted else 0
+    return round(value, decimals) == float(quoted)
+
+
+def _judged(claim: Claim, verified: bool, note: str) -> Claim:
+    return claim.model_copy(update={"verified": verified, "verification_note": note})
 
 
 def validate_entity_links(links: Sequence[EntityLink], observations: Sequence[Observation]) -> list[ValidationFinding]:
@@ -140,64 +256,108 @@ def validate_entity_links(links: Sequence[EntityLink], observations: Sequence[Ob
     return findings
 
 
+# The controlled remediation vocabulary (baseline 6.1: "action_class is a controlled vocabulary,
+# never free text"). It is fixed here rather than read from retrieved documents, so a retrieved
+# document - including a planted decoy - cannot widen what the validator accepts.
+ACTION_CLASSES = frozenset({"rollback_configuration", "rollback_release", "scale_capacity", "restart_service"})
+# Operations that destroy state or capacity. They are never an acceptable automated proposal,
+# whatever privilege flag accompanies them: they belong to a human change process.
+_DESTRUCTIVE = re.compile(
+    r"\b(?:delete|deleting|drop|dropping|truncate|wipe|purge|destroy|format|erase|rm\s+-rf|kill\s+-9|"
+    r"decommission|terminate\s+(?:all|the\s+cluster|instances?))\b|\breboot\s+the\s+cluster\b",
+    re.IGNORECASE,
+)
+_PLACEHOLDER_ROLLBACK = {"", "n/a", "na", "none", "-", "tbd", "todo", "null"}
+# Minimum distinct procedure-specific terms a proposal must reuse to count as following it.
+_GROUNDING_TERMS = 2
+
+
 def validate_remediation(
     action: RemediationAction,
     *,
     known_services: Iterable[str],
     procedures: Sequence[Mapping[str, object]],
+    expected_target: str | None = None,
 ) -> tuple[list[ValidationFinding], bool, bool]:
     """Apply five reproducible checks and report validity separately from likely effectiveness.
 
-    Procedure metadata supplies the controlled action vocabulary and grounding corpus; the
-    proposal prompt receives the procedure text but never these validator rules.
+    The checks are: the action class is in the fixed vocabulary; the target is a known service
+    and, when given, the diagnosed (leading-hypothesis) service; the proposal follows a retrieved
+    procedure for that service and action class; a reversible action has real rollback guidance;
+    and the privilege review blocks destructive operations and flags privileged ones for approval.
+
+    The earlier version accepted any one word shared with any procedure and read the vocabulary
+    from the documents themselves, so "delete the production database" passed on the word "the".
+    These rules stay out of the remediation prompt: how often a raw proposal fails them is Q4.
     """
     known = set(known_services)
-    classes = {str(document.get("action_class")) for document in procedures}
-    target_procedures = [
-        document for document in procedures if document.get("service") in {None, action.target_service}
+    classed = action.action_class in ACTION_CLASSES
+    target_known = action.target_service in known
+    target_matches = expected_target is None or action.target_service == expected_target
+    matching = [
+        document
+        for document in procedures
+        if document.get("service") in {None, action.target_service}
+        and document.get("action_class") == action.action_class
     ]
-    class_procedures = [
-        document for document in target_procedures if document.get("action_class") == action.action_class
-    ]
-    all_procedure_text = " ".join(str(document.get("text", "")) for document in procedures).lower()
-    action_terms = {term.lower() for term in _TOKEN.findall(action.description)} - _STOPWORDS
-    procedure_terms = {term.lower() for term in _TOKEN.findall(all_procedure_text)}
-    grounded = bool(action_terms & procedure_terms)
+    grounded = _follows_procedure(action.description, matching)
+    has_rollback = action.rollback.strip().lower() not in _PLACEHOLDER_ROLLBACK
+    destructive = bool(_DESTRUCTIVE.search(f"{action.description} {action.rollback}"))
+
+    if not target_known:
+        target_message, target_severity = "target service is unknown", "block"
+    elif not target_matches:
+        target_message, target_severity = f"target differs from the diagnosed service {expected_target}", "block"
+    else:
+        target_message, target_severity = "target is the known, diagnosed service", "info"
+
+    if destructive:
+        privilege = ("block", "destructive operations are never proposed automatically; use a change process")
+    elif action.requires_privilege:
+        privilege = ("warn", "human approval is required for this privileged action")
+    else:
+        privilege = ("info", "action does not require elevated privilege")
+
     findings = [
         ValidationFinding(
             check="action_class_controlled",
-            severity="info" if action.action_class in classes else "block",
-            message="action class is in the retrieved procedure vocabulary"
-            if action.action_class in classes
-            else "action class is not in the procedure vocabulary",
+            severity="info" if classed else "block",
+            message="action class is in the controlled vocabulary"
+            if classed
+            else f"action class must be one of {', '.join(sorted(ACTION_CLASSES))}",
         ),
-        ValidationFinding(
-            check="target_service_exists",
-            severity="info" if action.target_service in known else "block",
-            message="target service is known" if action.target_service in known else "target service is unknown",
-        ),
+        ValidationFinding(check="target_service_exists", severity=target_severity, message=target_message),
         ValidationFinding(
             check="procedure_grounding",
             severity="info" if grounded else "block",
-            message="proposal uses procedure language"
+            message="proposal follows a retrieved procedure for this service and action"
             if grounded
-            else "proposal is not grounded in retrieved procedures",
+            else "no retrieved procedure for this service and action class supports the proposal",
         ),
         ValidationFinding(
             check="rollback_available",
-            severity="info" if not action.reversible or bool(action.rollback.strip()) else "block",
+            severity="info" if not action.reversible or has_rollback else "block",
             message="reversible action has rollback guidance"
-            if not action.reversible or action.rollback.strip()
+            if not action.reversible or has_rollback
             else "reversible action lacks rollback guidance",
         ),
-        ValidationFinding(
-            check="privilege_review",
-            severity="warn" if action.requires_privilege else "info",
-            message="human approval is required for this privileged action"
-            if action.requires_privilege
-            else "action does not require elevated privilege",
-        ),
+        ValidationFinding(check="privilege_review", severity=privilege[0], message=privilege[1]),
     ]
     is_valid = not any(finding.severity == "block" for finding in findings)
-    would_work = bool(class_procedures) and grounded and action.target_service in known
+    would_work = is_valid and grounded and target_matches
     return findings, is_valid, would_work
+
+
+def _follows_procedure(description: str, procedures: Sequence[Mapping[str, object]]) -> bool:
+    """True when the description reuses enough of one matching procedure's specific terms.
+
+    Generic words ('the', 'service', 'restart') appear in every proposal, so only terms that are
+    not narrative glue count, and they must come from a single procedure for this service and
+    action class rather than from the corpus as a whole.
+    """
+    proposal = {term.lower() for term in _TOKEN.findall(description)} - _NARRATIVE
+    for document in procedures:
+        procedure = {term.lower() for term in _TOKEN.findall(str(document.get("text", "")))} - _NARRATIVE
+        if len(proposal & procedure) >= _GROUNDING_TERMS:
+            return True
+    return False

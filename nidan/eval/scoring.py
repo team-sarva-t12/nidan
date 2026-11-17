@@ -60,6 +60,8 @@ def score_case(
             verdict.remediation,
             known_services={key.split("/", 1)[0] for key in truth.true_ids},
             procedures=[item.payload for item in observations if item.kind == "knowledge"],
+            # The published leading candidate is the diagnosis the action must address.
+            expected_target=ranking[0] if ranking else None,
         )
         valid_action = float(is_valid)
     metrics = {
@@ -102,7 +104,8 @@ def score_case(
             )
         )
     if truth.code_location:
-        candidate_text = " ".join([verdict.answer, *(claim.text for claim in verdict.claims)])
+        # Only claims that re-verify here count: an unsupported claim naming the right file is not localisation.
+        candidate_text = " ".join([verdict.answer, *(claim.text for claim in checked_claims if claim.verified)])
         expected_path = truth.code_location.replace("\\", "/").strip("/")
         metrics["code_file_accuracy"] = float(expected_path in candidate_text.replace("\\", "/"))
     return metrics
