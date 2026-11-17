@@ -4,10 +4,10 @@ from __future__ import annotations
 
 import json
 from collections.abc import Iterable, Mapping, Sequence
-from typing import Any
+from typing import Any, TypeVar
 
 import structlog
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 
 from nidan.access.registry import ToolRegistry
 from nidan.agent.llm import Provider, extract_json_object
@@ -23,6 +23,7 @@ from nidan.models import (
 from nidan.verify.validators import hypothesis_has_evidence, validate_entity_links
 
 _LOG = structlog.get_logger(__name__)
+_ModelT = TypeVar("_ModelT", bound=BaseModel)
 _REASONING_SYSTEM = (
     "You are an incident investigator. Use only supplied observations, cite their observation ids, "
     "and return one JSON object that follows the requested task."
@@ -59,30 +60,29 @@ class ReasoningNodes:
             "known_services": known_services,
             "observations": [_dump(item) for item in observations],
         }
-        response_cost = 0.0
-        try:
-            response = self.provider.complete(_REASONING_SYSTEM, _json(request), cheap=True)
-            response_cost = response.cost_inr
-            raw_links = extract_json_object(response.text).get("links", [])
-            links = [EntityLink.model_validate(item) for item in raw_links if isinstance(item, Mapping)]
-        except (ValueError, ValidationError) as exc:
-            _LOG.info("reconciliation_response_rejected", reason=type(exc).__name__)
-            links = []
+        response = self.provider.complete(_REASONING_SYSTEM, _json(request), cheap=True)
+        reasoning_errors: list[str] = []
+        payload = _extract(response.text, "reconcile", reasoning_errors)
+        links = _validate_items(payload, "links", EntityLink, "reconcile", reasoning_errors)
         entity_map = _link_map(
             link
             for link in links
             if not any(item.severity == "block" for item in validate_entity_links([link], observations))
         )
-        updates: dict[str, object] = {
+        return {
             "observations": observations[prior_count:],
             "entity_map": entity_map,
+            "cost_inr": response.cost_inr,
+            "tool_errors": errors,
+            "reasoning_errors": reasoning_errors,
         }
-        updates["cost_inr"] = response_cost
-        updates["tool_errors"] = errors
-        return updates
 
     def hypothesise(self, state: Mapping[str, Any]) -> dict[str, object]:
-        """Ask for falsifiable causes while making only evidence already in state available."""
+        """Ask for falsifiable causes while making only evidence already in state available.
+
+        Invalid hypotheses are skipped individually and recorded, so one malformed entry
+        cannot discard the valid ones or the evidence gathered by earlier nodes.
+        """
         observations = list(state.get("observations", []))
         previous = list(state.get("hypotheses", [])) if state.get("retry_fired") else []
         request = {
@@ -92,18 +92,16 @@ class ReasoningNodes:
             "excluded_services": [item.suspected_service for item in previous],
         }
         response = self.provider.complete(_REASONING_SYSTEM, _json(request))
-        raw_hypotheses = extract_json_object(response.text).get("hypotheses", [])
+        reasoning_errors: list[str] = []
+        payload = _extract(response.text, "hypothesise", reasoning_errors)
         known_ids = {item.observation_id for item in observations}
-        hypotheses = []
-        for raw in raw_hypotheses:
-            if not isinstance(raw, Mapping):
-                continue
-            hypothesis = Hypothesis.model_validate(raw)
-            if set(hypothesis.supported_by + hypothesis.refuted_by) <= known_ids and hypothesis_has_evidence(
-                hypothesis, observations, entity_map=state.get("entity_map", {})
-            ):
-                hypotheses.append(hypothesis)
-        return {"hypotheses": hypotheses, "cost_inr": response.cost_inr}
+        hypotheses = [
+            hypothesis
+            for hypothesis in _validate_items(payload, "hypotheses", Hypothesis, "hypothesise", reasoning_errors)
+            if set(hypothesis.supported_by + hypothesis.refuted_by) <= known_ids
+            and hypothesis_has_evidence(hypothesis, observations, entity_map=state.get("entity_map", {}))
+        ]
+        return {"hypotheses": hypotheses, "cost_inr": response.cost_inr, "reasoning_errors": reasoning_errors}
 
     def investigate(self, state: Mapping[str, Any]) -> dict[str, object]:
         """Execute only model-proposed read calls and attach returned evidence by observation id."""
@@ -116,7 +114,8 @@ class ReasoningNodes:
             "available_tools": self.registry.specs(),
         }
         response = self.provider.complete(_REASONING_SYSTEM, _json(request), cheap=True)
-        plan = extract_json_object(response.text)
+        reasoning_errors: list[str] = []
+        plan = _extract(response.text, "investigate", reasoning_errors) or {}
         additions, tool_errors, failed_calls = self._execute_plan(plan)
         result_sets = list(plan.get("results", [])) if isinstance(plan.get("results", []), list) else []
         total_cost = response.cost_inr
@@ -127,7 +126,7 @@ class ReasoningNodes:
                 "failed_calls": failed_calls,
             }
             repair_response = self.provider.complete(_REASONING_SYSTEM, _json(repair_request), cheap=True)
-            repair_plan = extract_json_object(repair_response.text)
+            repair_plan = _extract(repair_response.text, "investigate", reasoning_errors) or {}
             repair_additions, repair_errors, _ = self._execute_plan(repair_plan)
             additions.extend(repair_additions)
             tool_errors.extend(repair_errors)
@@ -163,6 +162,7 @@ class ReasoningNodes:
             "hypotheses": hypotheses,
             "tool_errors": tool_errors,
             "cost_inr": total_cost,
+            "reasoning_errors": reasoning_errors,
         }
 
     def _execute_plan(
@@ -214,15 +214,15 @@ class ReasoningNodes:
             "hypotheses": [item.model_dump(mode="json") for item in state.get("hypotheses", [])],
         }
         response = self.provider.complete(_REASONING_SYSTEM, _json(request))
-        result = extract_json_object(response.text)
-        claims = []
-        for raw in result.get("claims", []):
-            if isinstance(raw, Mapping):
-                claims.append(Claim.model_validate(raw))
+        reasoning_errors: list[str] = []
+        result = _extract(response.text, "propagate", reasoning_errors)
+        claims = _validate_items(result, "claims", Claim, "propagate", reasoning_errors)
+        answer = (result or {}).get("answer", "Evidence is insufficient to identify a root cause.")
         return {
-            "answer": str(result.get("answer", "Evidence is insufficient to identify a root cause.")),
+            "answer": str(answer),
             "draft_claims": claims,
             "cost_inr": response.cost_inr,
+            "reasoning_errors": reasoning_errors,
         }
 
     def remediate(self, state: Mapping[str, Any]) -> dict[str, object]:
@@ -272,9 +272,28 @@ class ReasoningNodes:
             "instruction": "Propose a revised action if the previous proposal was not accepted.",
         }
         response = self.provider.complete(_REASONING_SYSTEM, _json(request))
-        raw_action = extract_json_object(response.text).get("action")
-        action = RemediationAction.model_validate(raw_action) if isinstance(raw_action, Mapping) else None
-        return {"remediation": action, "cost_inr": response.cost_inr, "observations": additions}
+        reasoning_errors: list[str] = []
+        update: dict[str, object] = {
+            "cost_inr": response.cost_inr,
+            "observations": additions,
+            "reasoning_errors": reasoning_errors,
+        }
+        payload = _extract(response.text, "remediate", reasoning_errors)
+        if payload is None:
+            # Leave 'remediation' untouched: on the repair round that keeps the blocked proposal
+            # visible instead of disguising a failed reply as "no action proposed".
+            return update
+        raw_action = payload.get("action")
+        if raw_action is None:
+            update["remediation"] = None
+        elif not isinstance(raw_action, Mapping):
+            reasoning_errors.append("remediate: 'action' must be an object or null")
+        else:
+            try:
+                update["remediation"] = RemediationAction.model_validate(_known_fields(raw_action, RemediationAction))
+            except ValidationError as exc:
+                reasoning_errors.append(f"remediate: action rejected ({exc.error_count()} field errors)")
+        return update
 
     def _collect_entity_evidence(self, observations: list[Observation]) -> None:
         """Bound initial probes so a large entity catalogue cannot consume every investigation read.
@@ -319,10 +338,15 @@ class ReasoningNodes:
 
 
 def _known_services(observations: Sequence[Observation]) -> list[str]:
+    """Collect canonical service names; only anchor-namespace (tempo) edges carry them.
+
+    Dynatrace topology speaks Dynatrace ids, so admitting its endpoints would put vendor
+    identifiers into the canonical service list and blur the reconciliation boundary.
+    """
     services = {
         endpoint
         for item in observations
-        if item.kind == "topology"
+        if item.kind == "topology" and item.source == "tempo"
         for endpoint in (item.payload.get("caller"), item.payload.get("callee"))
         if isinstance(endpoint, str) and endpoint
     }
@@ -364,6 +388,58 @@ def _link_map(links: Iterable[EntityLink]) -> dict[str, EntityLink]:
         if current is None or link.confidence > current.confidence:
             result[key] = link
     return result
+
+
+def _extract(text: str, task: str, errors: list[str]) -> dict[str, object] | None:
+    """Parse one JSON object from a model reply, recording (not raising) a malformed reply.
+
+    A malformed reply is an expected failure of a language model, like a ToolError is for a
+    backend, so it is reported and the node degrades. Provider exceptions (network, auth) are
+    deliberately not caught here: they are bugs or outages, and the runner isolates them per case.
+    Only the task name is recorded, never the reply text, so no prompt or output body is logged.
+    """
+    try:
+        return extract_json_object(text)
+    except ValueError:
+        errors.append(f"{task}: reply contained no valid JSON object")
+        _LOG.info("model_reply_rejected", task=task)
+        return None
+
+
+def _validate_items(
+    payload: Mapping[str, object] | None,
+    key: str,
+    model: type[_ModelT],
+    task: str,
+    errors: list[str],
+) -> list[_ModelT]:
+    """Validate each list entry on its own so one bad item cannot discard its valid siblings."""
+    if payload is None:
+        return []
+    raw_items = payload.get(key, [])
+    if not isinstance(raw_items, list):
+        errors.append(f"{task}: '{key}' must be a list")
+        return []
+    items: list[_ModelT] = []
+    for index, raw in enumerate(raw_items):
+        if not isinstance(raw, Mapping):
+            errors.append(f"{task}: {key}[{index}] is not an object")
+            continue
+        try:
+            items.append(model.model_validate(_known_fields(raw, model)))
+        except ValidationError as exc:
+            errors.append(f"{task}: {key}[{index}] rejected ({exc.error_count()} field errors)")
+    return items
+
+
+def _known_fields(raw: Mapping[str, object], model: type[BaseModel]) -> dict[str, object]:
+    """Drop keys the domain model does not define before validation.
+
+    Models commonly add commentary such as a 'rationale' key. The domain types forbid extra
+    fields to stop saved evidence drifting; that rule protects stored records, so applying it
+    to raw model replies would reject otherwise valid answers for an irrelevant reason.
+    """
+    return {key: value for key, value in raw.items() if key in model.model_fields}
 
 
 def _dump(item: Observation) -> dict[str, object]:

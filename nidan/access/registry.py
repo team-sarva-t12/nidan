@@ -62,14 +62,35 @@ class ToolRegistry:
             self.register(tool)
 
     def register(self, tool: Tool) -> None:
-        """Reject unsafe or unknown tools before the agent can discover them."""
+        """Reject unsafe or unknown tools before the agent can discover them.
+
+        read_only must be exactly True. A truthy stand-in such as the string "no" or a
+        non-empty object would otherwise pass a plain truthiness check.
+        """
         if tool.name not in _TOOL_NAMES:
             raise ValueError(f"unsupported tool name: {tool.name}")
-        if not tool.read_only:
+        if getattr(tool, "read_only", None) is not True:
             raise ValueError(f"tool {tool.name} must be read-only")
         if tool.name in self._tools:
             raise ValueError(f"tool already registered: {tool.name}")
         self._tools[tool.name] = tool
+
+    @property
+    def stage(self) -> str | None:
+        """Name the investigation stage currently charged for tool calls, if any."""
+        return self._node
+
+    def set_stage(self, stage: str | None) -> None:
+        """Charge subsequent calls to one stage's quota; None stops per-stage charging.
+
+        The graph sets this around each node. A public method keeps that coupling explicit,
+        so the registry's internal counters can change without breaking the agent layer.
+        """
+        self._node = stage
+
+    def stage_calls(self, stage: str) -> int:
+        """Return the cumulative calls charged to a stage, including failed attempts and retries."""
+        return self._node_counts.get(stage, 0)
 
     def specs(self) -> list[dict[str, str]]:
         """Expose only the configured tool surface because it is an experimental variable."""

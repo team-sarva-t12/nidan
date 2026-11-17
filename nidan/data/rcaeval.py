@@ -53,11 +53,14 @@ _SERVICE_COLUMNS = (
 )
 _MESSAGE_COLUMNS = ("message", "log", "msg", "content", "body", "event")
 _TIME_COLUMNS = ("timestamp", "time", "ts", "datetime")
+# RCAEval ships CSV/JSON. Parquet support was removed: it needed pyarrow, which is outside the approved
+# stack, and measured load time is dominated by row-wise Python processing, not file parsing.
+METRIC_FILES = ("metrics.json", "metrics.csv", "data.csv")
 _CALLER_COLUMNS = ("caller", "source", "src", "parent_service", "from_service", "service_from")
 _CALLEE_COLUMNS = ("callee", "target", "dst", "child_service", "to_service", "service_to", "service")
 
 
-def _case_identity(directory: Path) -> str:
+def case_identity(directory: Path) -> str:
     """Use the original archive layout without renaming downloaded telemetry."""
     identity = directory.name
     if len(identity.split("_")) < 4 and "_" in directory.parent.name:
@@ -65,14 +68,14 @@ def _case_identity(directory: Path) -> str:
     return identity
 
 
-def _rcaeval_inventory(root: str | Path = "data/rcaeval") -> list[tuple[str, Path]]:
+def rcaeval_inventory(root: str | Path = "data/rcaeval") -> list[tuple[str, Path]]:
     """List case identities without loading telemetry or exposing scoring labels to a reasoning node."""
     base = Path(root)
     if not base.is_dir():
         raise FileNotFoundError(f"RCAEval data directory is missing: {base}")
-    directories = sorted({path.parent for pattern in ("metrics.parquet", "metrics.json", "metrics.csv", "data.csv")
+    directories = sorted({path.parent for pattern in METRIC_FILES
                           for path in base.rglob(pattern)})
-    return [(_case_identity(directory), directory) for directory in directories]
+    return [(case_identity(directory), directory) for directory in directories]
 
 
 def load_rcaeval_suite(
@@ -85,7 +88,7 @@ def load_rcaeval_suite(
     if not base.is_dir():
         raise FileNotFoundError(f"RCAEval data directory is missing: {base}")
     directories = sorted(
-        {path.parent for pattern in ("metrics.parquet", "metrics.json", "metrics.csv", "data.csv")
+        {path.parent for pattern in METRIC_FILES
          for path in base.rglob(pattern)},
         key=lambda path: path.as_posix(),
     )
@@ -102,8 +105,8 @@ def load_rcaeval_suite(
 
 
 def _load_case(case_dir: Path) -> dict[str, object]:
-    case_id = _case_identity(case_dir)
-    dataset_name, root_service, fault_type = _case_labels(case_id)
+    case_id = case_identity(case_dir)
+    dataset_name, root_service, fault_type = case_labels(case_id)
     metrics = _read_metrics(case_dir)
     long_metrics, metric_services = _to_long_metrics(metrics)
     services = sorted(metric_services)
@@ -147,7 +150,12 @@ def _load_case(case_dir: Path) -> dict[str, object]:
     }
 
 
-def _case_labels(case_id: str) -> tuple[str, str, str]:
+def case_labels(case_id: str) -> tuple[str, str, str]:
+    """Split a benchmark case id into (dataset, root service, fault type) for scoring-only labels.
+
+    Service names may contain underscores, so the root service is everything between the
+    dataset prefix and the last two parts (fault type and repetition number).
+    """
     parts = case_id.split("_")
     if len(parts) < 4:
         raise ValueError(f"RCAEval case directory does not match benchmark_service_fault_instance: {case_id}")
@@ -160,11 +168,8 @@ def _case_labels(case_id: str) -> tuple[str, str, str]:
 
 
 def _read_metrics(case_dir: Path) -> pd.DataFrame:
-    parquet = case_dir / "metrics.parquet"
     json_path = case_dir / "metrics.json"
-    if parquet.is_file():
-        frame = pd.read_parquet(parquet)
-    elif json_path.is_file():
+    if json_path.is_file():
         raw = json.loads(json_path.read_text(encoding="utf-8"))
         if not isinstance(raw, dict):
             raise ValueError(f"RCAEval metrics JSON must contain a series map: {json_path}")
@@ -184,7 +189,7 @@ def _read_metrics(case_dir: Path) -> pd.DataFrame:
     elif (case_dir / "data.csv").is_file():
         frame = pd.read_csv(case_dir / "data.csv")
     else:
-        raise FileNotFoundError(f"RCAEval case has no metrics.parquet or metrics.json: {case_dir}")
+        raise FileNotFoundError(f"RCAEval case has no metrics.json, metrics.csv or data.csv: {case_dir}")
     if frame.empty:
         raise ValueError(f"RCAEval metric frame is empty: {case_dir}")
     return frame
@@ -271,11 +276,8 @@ def _injection_time(case_dir: Path) -> str | None:
 
 
 def _read_logs(case_dir: Path, services: list[str]) -> list[dict[str, object]]:
-    parquet = case_dir / "logs.parquet"
     csv_path = case_dir / "logs.csv"
-    if parquet.is_file():
-        frame = pd.read_parquet(parquet)
-    elif csv_path.is_file():
+    if csv_path.is_file():
         frame = pd.read_csv(csv_path, dtype=str, keep_default_na=False, low_memory=False)
     else:
         return []
@@ -301,11 +303,8 @@ def _read_logs(case_dir: Path, services: list[str]) -> list[dict[str, object]]:
 
 
 def _read_edges(case_dir: Path, services: list[str]) -> list[dict[str, object]]:
-    parquet = case_dir / "traces.parquet"
     csv_path = case_dir / "traces.csv"
-    if parquet.is_file():
-        frame = pd.read_parquet(parquet)
-    elif csv_path.is_file():
+    if csv_path.is_file():
         frame = pd.read_csv(csv_path, dtype=str, keep_default_na=False, low_memory=False)
     else:
         return []

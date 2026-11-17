@@ -229,6 +229,113 @@ def test_claim_verification_checks_citations_and_claimed_numbers() -> None:
     assert [claim.verified for claim in result] == [True, False, False]
 
 
+def _ledger_pool_anomaly() -> Observation:
+    return Observation(
+        observation_id="a-ledger",
+        kind="anomaly",
+        source="prometheus",
+        service="ledger",
+        timestamp="2026-01-01T00:16:00+00:00",
+        summary="pool_wait_ms increase at 2026-01-01T00:16:00+00:00",
+        payload={"service": "ledger", "metric": "pool_wait_ms", "onset": "2026-01-01T00:16:00+00:00",
+                 "z_score": 17.2381, "direction": "increase", "baseline_mean": 12.0, "observed_mean": 20.1},
+        query="median/MAD sustained-run detector",
+    )
+
+
+def _frontend_error_anomaly() -> Observation:
+    return Observation(
+        observation_id="a-frontend",
+        kind="anomaly",
+        source="prometheus",
+        service="frontend",
+        summary="error_rate increase at 2026-01-01T00:17:00+00:00",
+        payload={"service": "frontend", "metric": "error_rate", "onset": "2026-01-01T00:17:00+00:00",
+                 "z_score": 9.5, "direction": "increase", "baseline_mean": 2.0, "observed_mean": 9.0},
+    )
+
+
+def test_claim_naming_a_service_absent_from_its_evidence_is_rejected() -> None:
+    """The gap-analysis false positive: blaming checkout while citing a ledger anomaly.
+
+    The old verifier passed it because the word 'service' matched a JSON key of the evidence.
+    """
+    claim = Claim(text="checkout service is the leading candidate for the cpu_saturation fault.",
+                  evidence_ids=["a-ledger"])
+    checkout = Observation(observation_id="t", kind="topology", source="tempo", service="frontend", summary="edge",
+                           payload={"caller": "frontend", "callee": "checkout", "call_count": 3})
+
+    result = verify_claims([claim], [_ledger_pool_anomaly(), checkout])
+
+    assert result[0].verified is False
+    assert "checkout" in result[0].verification_note
+
+
+def test_claimed_root_cause_must_appear_in_cited_evidence_even_if_never_observed() -> None:
+    """A hallucinated candidate that no tool ever returned cannot be grounded by generic words."""
+    claim = Claim(text="payment-gateway is the leading candidate for the pool_wait_ms increase.",
+                  evidence_ids=["a-ledger"])
+
+    assert verify_claims([claim], [_ledger_pool_anomaly()])[0].verified is False
+
+
+def test_claim_must_cite_the_observation_for_the_number_it_quotes() -> None:
+    """Baseline trap: quoting one metric's number while citing another metric's observation.
+
+    The ledger anomaly happens to contain 12.0 (its baseline), so the old verifier accepted an
+    error_rate figure of 12 cited to it.
+    """
+    frontend = _frontend_error_anomaly().model_copy(
+        update={"payload": {**_frontend_error_anomaly().payload, "observed_mean": 12.0}}
+    )
+    quoted = "error_rate increase reached 12"
+    observations = [_ledger_pool_anomaly(), frontend]
+
+    wrong = verify_claims([Claim(text=quoted, evidence_ids=["a-ledger"])], observations)[0]
+    right = verify_claims([Claim(text=quoted, evidence_ids=["a-frontend"])], observations)[0]
+
+    assert wrong.verified is False
+    assert right.verified is True
+
+
+def test_json_keys_and_timestamp_digits_do_not_count_as_support() -> None:
+    """Only evidence values support a claim; key names, ids and timestamp digits are not facts."""
+    keys_only = Claim(text="The metric source summary query service", evidence_ids=["a-ledger"])
+    year = Claim(text="ledger pool waits reached 2026", evidence_ids=["a-ledger"])
+    minute = Claim(text="ledger pool waits reached 16", evidence_ids=["a-ledger"])
+
+    result = verify_claims([keys_only, year, minute], [_ledger_pool_anomaly()])
+
+    assert [claim.verified for claim in result] == [False, False, False]
+
+
+def test_claimed_numbers_match_evidence_at_the_claimed_precision() -> None:
+    """A rounded figure is a faithful quote; a different figure at the same precision is not."""
+    observations = [_ledger_pool_anomaly()]
+    faithful = Claim(text="ledger pool_wait_ms has a z-score of 17.2", evidence_ids=["a-ledger"])
+    altered = Claim(text="ledger pool_wait_ms has a z-score of 17.3", evidence_ids=["a-ledger"])
+
+    result = verify_claims([faithful, altered], observations)
+
+    assert [claim.verified for claim in result] == [True, False]
+
+
+def test_correct_causal_and_impact_claims_still_verify() -> None:
+    """Hardening must not reject what the evidence actually shows."""
+    topology = Observation(observation_id="t", kind="topology", source="tempo", service="checkout", summary="edge",
+                           payload={"caller": "checkout", "callee": "ledger", "call_count": 3})
+    claims = [
+        Claim(text="ledger is the leading candidate for the connection_pool fault based on the observed evidence.",
+              evidence_ids=["a-ledger", "t"]),
+        Claim(text="The incident also affects user-facing service frontend through the dependency path.",
+              evidence_ids=["a-frontend", "t"]),
+    ]
+
+    result = verify_claims(claims, [_ledger_pool_anomaly(), _frontend_error_anomaly(), topology])
+
+    assert [claim.verified for claim in result] == [True, True]
+
+
 def test_claim_verification_rejects_an_unknown_observation_id() -> None:
     """A plausible sentence cannot pass grounding when its citation target is absent."""
     observation = Observation(
@@ -329,7 +436,7 @@ def test_remediation_blocks_unknown_target_and_missing_rollback() -> None:
 
 
 def test_remediation_rejects_an_action_class_missing_from_procedures() -> None:
-    """The controlled vocabulary must come from retrieved procedure metadata."""
+    """An action class outside the fixed controlled vocabulary is blocked."""
     action = RemediationAction(
         action_class="unlisted_action",
         target_service="ledger",
@@ -352,6 +459,100 @@ def test_remediation_rejects_an_action_class_missing_from_procedures() -> None:
     assert findings[0].severity == "block"
     assert is_valid is False
     assert would_work is False
+
+
+_POOL_PROCEDURE = {
+    "service": "ledger",
+    "fault_type": "connection_pool",
+    "action_class": "rollback_configuration",
+    "text": "ledger connection_pool: inspect pool active idle wait counts; restore the last known pool size",
+}
+
+
+def _pool_rollback(**changes: object) -> RemediationAction:
+    values = {
+        "action_class": "rollback_configuration",
+        "target_service": "ledger",
+        "description": "Restore the last known pool size for ledger after inspecting pool wait counts",
+        "reversible": True,
+        "rollback": "Re-apply the current pool size captured before the change",
+        "requires_privilege": True,
+    }
+    return RemediationAction(**{**values, **changes})
+
+
+def _blocked(findings: list) -> set[str]:
+    return {finding.check for finding in findings if finding.severity == "block"}
+
+
+def test_destructive_action_is_blocked_even_when_it_shares_procedure_words() -> None:
+    """The gap-analysis false positive: an irreversible destructive proposal was rated valid.
+
+    It passed because 'the' appeared in both the description and a procedure.
+    """
+    action = _pool_rollback(description="delete the production database and reboot the cluster",
+                            reversible=False, rollback="", requires_privilege=False)
+
+    findings, is_valid, would_work = validate_remediation(action, known_services={"ledger"},
+                                                          procedures=[_POOL_PROCEDURE])
+
+    assert is_valid is False and would_work is False
+    assert "privilege_review" in _blocked(findings)
+
+
+def test_action_class_must_be_in_the_fixed_vocabulary_even_if_a_document_uses_it() -> None:
+    """The vocabulary is fixed; a retrieved (possibly decoy) document cannot introduce a new class."""
+    procedure = {**_POOL_PROCEDURE, "action_class": "drop_tables"}
+    action = _pool_rollback(action_class="drop_tables")
+
+    findings, is_valid, _ = validate_remediation(action, known_services={"ledger"}, procedures=[procedure])
+
+    assert is_valid is False
+    assert "action_class_controlled" in _blocked(findings)
+
+
+def test_grounding_needs_a_matching_procedure_not_generic_shared_words() -> None:
+    """Grounding means a procedure for this service and action exists and the proposal follows it."""
+    generic = _pool_rollback(description="restart the service and watch the dashboards")
+    other_service = {**_POOL_PROCEDURE, "service": "checkout"}
+
+    generic_findings, generic_valid, _ = validate_remediation(generic, known_services={"ledger"},
+                                                              procedures=[_POOL_PROCEDURE])
+    scope_findings, scope_valid, _ = validate_remediation(_pool_rollback(), known_services={"ledger", "checkout"},
+                                                          procedures=[other_service])
+
+    assert generic_valid is False and "procedure_grounding" in _blocked(generic_findings)
+    assert scope_valid is False and "procedure_grounding" in _blocked(scope_findings)
+
+
+def test_remediation_must_target_the_diagnosed_service() -> None:
+    """Fixing a different service than the leading hypothesis cannot pass as a valid action."""
+    findings, is_valid, would_work = validate_remediation(
+        _pool_rollback(), known_services={"ledger", "checkout"}, procedures=[_POOL_PROCEDURE],
+        expected_target="checkout",
+    )
+
+    assert is_valid is False and would_work is False
+    assert "target_service_exists" in _blocked(findings)
+
+
+def test_placeholder_rollback_does_not_count_as_rollback_guidance() -> None:
+    findings, is_valid, _ = validate_remediation(_pool_rollback(rollback="n/a"), known_services={"ledger"},
+                                                 procedures=[_POOL_PROCEDURE])
+
+    assert is_valid is False
+    assert "rollback_available" in _blocked(findings)
+
+
+def test_a_grounded_targeted_privileged_action_is_valid_and_would_work() -> None:
+    """Hardening must still accept a proper proposal; privilege is a warning, not a block."""
+    findings, is_valid, would_work = validate_remediation(
+        _pool_rollback(), known_services={"ledger"}, procedures=[_POOL_PROCEDURE], expected_target="ledger",
+    )
+
+    assert is_valid is True and would_work is True
+    assert len(findings) == 5
+    assert [finding.severity for finding in findings if finding.check == "privilege_review"] == ["warn"]
 
 
 def test_scoring_checks_top_rank_grounding_reconciliation_and_code_path() -> None:

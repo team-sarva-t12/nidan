@@ -27,7 +27,7 @@ from nidan.agent.llm import build_provider
 from nidan.api.alerts import AlertDeduplicator, normalize_alerts
 from nidan.config.settings import settings
 from nidan.data.fixtures import load_fixture_suite
-from nidan.data.rcaeval import _rcaeval_inventory, load_rcaeval_suite
+from nidan.data.rcaeval import rcaeval_inventory, load_rcaeval_suite
 from nidan.eval.runner import save_run
 from nidan.eval.scoring import score_case
 from nidan.models import GroundTruth, Observation, Verdict
@@ -169,7 +169,7 @@ def create_app() -> FastAPI:
     def cases() -> list[dict[str, object]]:
         if settings.data_source == "rcaeval":
             return [{"case_id": identity, "directory": directory, "signal_strength": "unclassified"}
-                    for identity, directory in _rcaeval_inventory()]
+                    for identity, directory in rcaeval_inventory()]
         return load_fixture_suite()
 
     def select_case(case_id: str) -> dict[str, object]:

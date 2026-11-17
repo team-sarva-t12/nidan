@@ -126,6 +126,8 @@ class InvestigationState(TypedDict, total=False):
     retry_fired: bool
     repair_fired: bool
     tool_errors: Annotated[list[str], operator.add]
+    # Malformed model replies, kept apart from backend failures so the two failure classes are measurable.
+    reasoning_errors: Annotated[list[str], operator.add]
     tool_usage: Annotated[list[dict[str, object]], operator.add]
     cost_inr: Annotated[float, operator.add]
     started_at: float
@@ -159,7 +161,7 @@ def build_investigation_graph(
 
     def traced(name: str, node: Callable[[InvestigationState], dict[str, object]]) -> Callable:
         def execute(state: InvestigationState) -> dict[str, object]:
-            registry._node = name
+            registry.set_stage(name)
             started_ns = time.time_ns()
             started = time.perf_counter()
             before_cost = selected_provider.cost_inr
@@ -176,7 +178,7 @@ def build_investigation_graph(
                 error = True
                 raise
             finally:
-                registry._node = None
+                registry.set_stage(None)
                 seconds = time.perf_counter() - started
                 cost = selected_provider.cost_inr - before_cost
                 tokens = selected_provider.prompt_tokens + selected_provider.completion_tokens - before_tokens
@@ -210,7 +212,7 @@ def build_investigation_graph(
                 )
             update["tool_usage"] = [{
                 "stage": name, "calls": registry.call_count - before_calls,
-                "node_used": registry._node_counts.get(name, 0),
+                "node_used": registry.stage_calls(name),
                 "node_limit": settings.node_tool_limits.get(name, 0),
                 "global_used": registry.call_count,
                 "exhausted": any("budget exhausted" in str(row.get("error"))
@@ -277,26 +279,35 @@ def build_investigation_graph(
         return {"claims": claims, "entity_findings": entity_findings}
 
     def decide(state: InvestigationState) -> dict[str, object]:
-        """Publish verified claim text so an unchecked answer cannot bypass the citation gate."""
+        """Publish only verified claim text, while keeping rejected claims visible and marked.
+
+        The answer is built from verified claims alone, so an unchecked sentence cannot bypass
+        the citation gate. Every drafted claim stays in the verdict with its verified flag and
+        note: groundedness is then verified/drafted, and the viewer shows what was rejected.
+        Keeping only verified claims made groundedness 1.0 by construction.
+        """
         hypotheses = state.get("hypotheses", [])
-        verified_claims = [claim for claim in state.get("claims", []) if claim.verified]
+        checked_claims = list(state.get("claims", []))
+        verified_claims = [claim for claim in checked_claims if claim.verified]
         if not hypotheses or not verified_claims or hypotheses[0].confidence < settings.abstention_threshold:
             return {
                 "answer": "Evidence is insufficient to identify a root cause; the investigation abstains.",
-                "claims": verified_claims,
+                "claims": checked_claims,
             }
         answer = " ".join(claim.text for claim in verified_claims)
-        return {"answer": answer, "claims": verified_claims}
+        return {"answer": answer, "claims": checked_claims}
 
     def validate(state: InvestigationState) -> dict[str, object]:
         action = state.get("remediation")
         if action is None or not settings.enable_validator:
             return {"validation": [], "remediation_valid": action is None, "remediation_would_work": False}
         procedures = [item.payload for item in state.get("observations", []) if item.kind == "knowledge"]
+        hypotheses = state.get("hypotheses", [])
         findings, valid, would_work = validate_remediation(
             action,
             known_services=state.get("known_services", []),
             procedures=procedures,
+            expected_target=hypotheses[0].suspected_service if hypotheses else None,
         )
         return {
             "validation": findings,
@@ -413,7 +424,12 @@ def _repair_needed(state: InvestigationState) -> str:
 
 
 def _retrieval_query(observations: Sequence[Observation]) -> str:
-    """Bound observed symptoms so large metric catalogues cannot drown a useful log signature."""
+    """Bound observed symptoms so large metric catalogues cannot drown a useful log signature.
+
+    Log records arrive already templated, and template_logs() normalises severity into a
+    'severity' field ('error' covers ERROR/FATAL/CRITICAL). A raw 'level' is still accepted
+    for records that bypassed templating.
+    """
     terms: list[str] = []
     signatures: list[str] = []
     for item in observations:
@@ -424,7 +440,7 @@ def _retrieval_query(observations: Sequence[Observation]) -> str:
                     template = record.get("template")
                     if fault:
                         signatures.append(str(fault))
-                    if template and str(record.get("level") or "").upper() in {"ERROR", "FATAL", "CRITICAL"}:
+                    if template and _is_error_record(record):
                         signatures.append(str(template))
         elif item.kind == "anomaly":
             terms.extend((item.service, str(item.payload.get("metric", ""))))
@@ -433,3 +449,9 @@ def _retrieval_query(observations: Sequence[Observation]) -> str:
         + [*dict.fromkeys(terms)][: settings.retrieval_candidate_limit * 2]
     ).strip()
     return query or "service incident diagnostic procedure"
+
+
+def _is_error_record(record: Mapping[str, object]) -> bool:
+    if str(record.get("severity") or "").lower() == "error":
+        return True
+    return str(record.get("level") or "").upper() in {"ERROR", "FATAL", "CRITICAL"}

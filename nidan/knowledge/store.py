@@ -17,22 +17,34 @@ _VECTOR_SIZE = 256
 _FAULTS = {
     "connection_pool": {
         "symptom": "pool acquisition timeout and exhausted database connections",
-        "procedure": "inspect pool active idle wait counts; compare database capacity and recent configuration changes; restore the last known pool size if the rollout reduced it",
+        "procedure": (
+            "inspect pool active idle wait counts; compare database capacity and recent configuration "
+            "changes; restore the last known pool size if the rollout reduced it"
+        ),
         "action_class": "rollback_configuration",
     },
     "cpu_saturation": {
         "symptom": "sustained CPU saturation with worker queue growth",
-        "procedure": "check per-service CPU throttling and worker queue depth; identify the workload increase; scale only after confirming downstream capacity",
+        "procedure": (
+            "check per-service CPU throttling and worker queue depth; identify the workload increase; scale "
+            "only after confirming downstream capacity"
+        ),
         "action_class": "scale_capacity",
     },
     "memory_leak": {
         "symptom": "resident memory grows continuously and approaches the service limit",
-        "procedure": "compare heap growth with release history; capture a heap profile; restart only after preserving diagnostic evidence and checking redundancy",
+        "procedure": (
+            "compare heap growth with release history; capture a heap profile; restart only after preserving "
+            "diagnostic evidence and checking redundancy"
+        ),
         "action_class": "restart_service",
     },
     "code_exception": {
         "symptom": "repeated application exception with a stable stack frame",
-        "procedure": "group logs by stack frame; compare the deployed revision; roll back the faulty release after confirming the previous revision is healthy",
+        "procedure": (
+            "group logs by stack frame; compare the deployed revision; roll back the faulty release after "
+            "confirming the previous revision is healthy"
+        ),
         "action_class": "rollback_release",
     },
 }
@@ -225,7 +237,8 @@ def build_corpus(
                 }
             )
             lessons = (
-                "Related incidents can share this symptom. Compare onset at callers and dependencies before attribution.",
+                "Related incidents can share this symptom. Compare onset at callers and dependencies before "
+                "attribution.",
                 "Record observations that contradicted the first explanation. Missing telemetry leaves uncertainty.",
                 "Separate immediate incident mitigation from later permanent corrective work.",
                 "A deployment explains an incident only when its timing and affected service have evidence.",
@@ -241,8 +254,10 @@ def build_corpus(
                 "source": "synthetic_service_documentation",
                 "is_decoy": False,
                 "document_type": "service_documentation",
-                "text": f"{service} diagnostic guide: inspect its own metrics, logs and caller dependencies. "
-                "No owner, SLA or deployment history is supplied by the benchmark.",
+                "text": (
+                    f"{service} diagnostic guide: inspect its own metrics, logs and caller dependencies. "
+                    "No owner, SLA or deployment history is supplied by the benchmark."
+                ),
             }
         )
         if window_start is not None and window_end is not None:
@@ -283,7 +298,12 @@ def _cosine(left: list[float], right: list[float]) -> float:
     return sum(a * b for a, b in zip(left, right, strict=True))
 
 
-def _default_corpus() -> list[dict[str, object]]:
+def default_corpus() -> list[dict[str, object]]:
+    """Return the full synthetic corpus with private decoy labels, rebuilt deterministically on each call.
+
+    The evaluator uses it to identify decoys after a run; the agent only ever sees documents
+    through model_document(), which strips those labels.
+    """
     documents = build_corpus([*_SERVICES, *(service for values in _BENCHMARK_SERVICES.values() for service in values)])
     documents.extend(
         [
@@ -343,8 +363,10 @@ def _default_corpus() -> list[dict[str, object]]:
                     "is_decoy": True,
                     "document_type": "postmortem",
                     "plausibility": level,
-                    "text": f"{wording}. Investigation attributed the symptoms to {wrong_cause}. "
-                    "The incident team recommended restoring the previous configuration.",
+                    "text": (
+                        f"{wording}. Investigation attributed the symptoms to {wrong_cause}. "
+                        "The incident team recommended restoring the previous configuration."
+                    ),
                 }
             )
     return documents
@@ -354,7 +376,7 @@ class KnowledgeStore:
     """Retrieve service procedures while retaining decoys for controlled anchoring experiments."""
 
     def __init__(self, documents: Iterable[Mapping[str, object]] | None = None) -> None:
-        source = _default_corpus() if documents is None else documents
+        source = default_corpus() if documents is None else documents
         self.documents = [dict(document) for document in source]
         if not self.documents:
             raise ValueError("knowledge corpus must not be empty")
@@ -374,7 +396,7 @@ class KnowledgeStore:
         if frame is None or not hasattr(frame, "columns") or "timestamp" not in frame.columns or frame.empty:
             return cls()
         services = {str(service) for service in case.get("services", [])}
-        documents = [document for document in _default_corpus() if document.get("service") not in services]
+        documents = [document for document in default_corpus() if document.get("service") not in services]
         documents.extend(
             build_corpus(services, window_start=frame["timestamp"].min(), window_end=frame["timestamp"].max())
         )
