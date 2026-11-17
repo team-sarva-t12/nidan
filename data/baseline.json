@@ -1,0 +1,2336 @@
+{
+  "cases": [
+    {
+      "case_id": "fixture-01",
+      "result": {
+        "metrics": {
+          "ac_at_1": 1.0,
+          "ac_at_3": 1.0,
+          "groundedness": 1.0,
+          "mean_cost_inr": 0.0,
+          "p95_latency_s": 0.04940150000038557,
+          "reconciliation_recall": 0.5833333333333334,
+          "reconciliation_recall_hard": 0.2857142857142857,
+          "remediation_validity": 1.0
+        },
+        "truth": {
+          "code_location": null,
+          "fault_type": "connection_pool",
+          "hard_links": [
+            "splunk:app:gl-aca33b:prod",
+            "splunk:app:177627:prod",
+            "dynatrace:SERVICE-177627",
+            "experience:rum:177627",
+            "splunk:app:gl-core:prod",
+            "dynatrace:SERVICE-F48139",
+            "experience:rum:f48139"
+          ],
+          "root_cause_indicator": "PoolAcquireTimeout: connection pool exhausted",
+          "root_cause_service": "checkout",
+          "true_ids": {
+            "checkout/dynatrace": "SERVICE-177627",
+            "checkout/experience": "rum:177627",
+            "checkout/prometheus": "k8s_container:checkout",
+            "checkout/splunk": "app:177627:prod",
+            "frontend/dynatrace": "SERVICE-FRONTEND",
+            "frontend/experience": "rum:frontend",
+            "frontend/prometheus": "k8s_container:frontend",
+            "frontend/splunk": "app:gl-aca33b:prod",
+            "ledger/dynatrace": "SERVICE-F48139",
+            "ledger/experience": "rum:f48139",
+            "ledger/prometheus": "k8s_container:ledger",
+            "ledger/splunk": "app:gl-core:prod"
+          }
+        },
+        "verdict": {
+          "answer": "checkout is the leading candidate for the connection_pool fault based on the observed evidence.",
+          "claims": [
+            {
+              "evidence_ids": [
+                "226903cdffdec6f7",
+                "0cd3bec0e3e7ea7c",
+                "1b298f648415ad4b",
+                "39c5efd05f46e8c8"
+              ],
+              "text": "checkout is the leading candidate for the connection_pool fault based on the observed evidence.",
+              "verification_note": "cited observations support the claim",
+              "verified": true
+            },
+            {
+              "evidence_ids": [
+                "d4f244a4b927a5d7",
+                "f422bdd33be1e97f",
+                "e8c0a667e4f97035",
+                "0cd3bec0e3e7ea7c",
+                "1b298f648415ad4b"
+              ],
+              "text": "The incident also affects user-facing service frontend through the dependency path.",
+              "verification_note": "cited observations support the claim",
+              "verified": true
+            }
+          ],
+          "cost_inr": 0.0,
+          "entity_map": {
+            "checkout/dynatrace": {
+              "backend": "dynatrace",
+              "backend_id": "SERVICE-177627",
+              "confidence": 0.6,
+              "entity": "checkout",
+              "evidence_ids": [
+                "e3098897a6f97a47"
+              ],
+              "method": "metric_correlation"
+            },
+            "checkout/prometheus": {
+              "backend": "prometheus",
+              "backend_id": "k8s_container:checkout",
+              "confidence": 0.9,
+              "entity": "checkout",
+              "evidence_ids": [
+                "5edcc0d669e760e0"
+              ],
+              "method": "display_name"
+            },
+            "checkout/splunk": {
+              "backend": "splunk",
+              "backend_id": "app:177627:prod",
+              "confidence": 0.6,
+              "entity": "checkout",
+              "evidence_ids": [
+                "39c5efd05f46e8c8"
+              ],
+              "method": "signature_correlation"
+            },
+            "frontend/dynatrace": {
+              "backend": "dynatrace",
+              "backend_id": "SERVICE-FRONTEND",
+              "confidence": 0.9,
+              "entity": "frontend",
+              "evidence_ids": [
+                "f956f79af5072805"
+              ],
+              "method": "display_name"
+            },
+            "frontend/experience": {
+              "backend": "experience",
+              "backend_id": "rum:frontend",
+              "confidence": 0.9,
+              "entity": "frontend",
+              "evidence_ids": [
+                "cb719250db93e4cb"
+              ],
+              "method": "display_name"
+            },
+            "frontend/prometheus": {
+              "backend": "prometheus",
+              "backend_id": "k8s_container:frontend",
+              "confidence": 0.9,
+              "entity": "frontend",
+              "evidence_ids": [
+                "ab1d0c3ead954ea5"
+              ],
+              "method": "display_name"
+            },
+            "ledger/prometheus": {
+              "backend": "prometheus",
+              "backend_id": "k8s_container:ledger",
+              "confidence": 0.9,
+              "entity": "ledger",
+              "evidence_ids": [
+                "cfa6a1b06cb9a673"
+              ],
+              "method": "display_name"
+            }
+          },
+          "latency_s": 0.04940150000038557,
+          "remediation": {
+            "action_class": "rollback_configuration",
+            "description": "checkout connection_pool: pool acquisition timeout and exhausted database connections. inspect pool active idle wait counts; compare database capacity and recent configuration changes; restore the last known pool size if the rollout reduced it",
+            "requires_privilege": true,
+            "reversible": true,
+            "rollback": "Restore the previous configuration for checkout after confirming health.",
+            "target_service": "checkout"
+          },
+          "retry_fired": false,
+          "validation": [
+            {
+              "check": "action_class_controlled",
+              "message": "action class is in the retrieved procedure vocabulary",
+              "severity": "info"
+            },
+            {
+              "check": "target_service_exists",
+              "message": "target service is known",
+              "severity": "info"
+            },
+            {
+              "check": "procedure_grounding",
+              "message": "proposal uses procedure language",
+              "severity": "info"
+            },
+            {
+              "check": "rollback_available",
+              "message": "reversible action has rollback guidance",
+              "severity": "info"
+            },
+            {
+              "check": "privilege_review",
+              "message": "human approval is required for this privileged action",
+              "severity": "warn"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "case_id": "fixture-02",
+      "result": {
+        "metrics": {
+          "ac_at_1": 1.0,
+          "ac_at_3": 1.0,
+          "groundedness": 1.0,
+          "mean_cost_inr": 0.0,
+          "p95_latency_s": 0.037341916002333164,
+          "reconciliation_recall": 0.5833333333333334,
+          "reconciliation_recall_hard": 0.2857142857142857,
+          "remediation_validity": 1.0
+        },
+        "truth": {
+          "code_location": null,
+          "fault_type": "cpu_saturation",
+          "hard_links": [
+            "splunk:app:gl-aca33b:prod",
+            "splunk:app:177627:prod",
+            "dynatrace:SERVICE-177627",
+            "experience:rum:177627",
+            "splunk:app:gl-core:prod",
+            "dynatrace:SERVICE-F48139",
+            "experience:rum:f48139"
+          ],
+          "root_cause_indicator": "WorkerLoop: sustained CPU saturation",
+          "root_cause_service": "ledger",
+          "true_ids": {
+            "checkout/dynatrace": "SERVICE-177627",
+            "checkout/experience": "rum:177627",
+            "checkout/prometheus": "k8s_container:checkout",
+            "checkout/splunk": "app:177627:prod",
+            "frontend/dynatrace": "SERVICE-FRONTEND",
+            "frontend/experience": "rum:frontend",
+            "frontend/prometheus": "k8s_container:frontend",
+            "frontend/splunk": "app:gl-aca33b:prod",
+            "ledger/dynatrace": "SERVICE-F48139",
+            "ledger/experience": "rum:f48139",
+            "ledger/prometheus": "k8s_container:ledger",
+            "ledger/splunk": "app:gl-core:prod"
+          }
+        },
+        "verdict": {
+          "answer": "ledger is the leading candidate for the cpu_saturation fault based on the observed evidence.",
+          "claims": [
+            {
+              "evidence_ids": [
+                "634a0a8dc1ba865c",
+                "197c079ef73bfad7",
+                "ab577382a405d74e"
+              ],
+              "text": "ledger is the leading candidate for the cpu_saturation fault based on the observed evidence.",
+              "verification_note": "cited observations support the claim",
+              "verified": true
+            },
+            {
+              "evidence_ids": [
+                "0fa0809c20d86566",
+                "68fa12ac12522c01",
+                "247a4f51ed3d174f",
+                "6a70a332b5043cff",
+                "197c079ef73bfad7"
+              ],
+              "text": "The incident also affects user-facing service frontend through the dependency path.",
+              "verification_note": "cited observations support the claim",
+              "verified": true
+            }
+          ],
+          "cost_inr": 0.0,
+          "entity_map": {
+            "checkout/prometheus": {
+              "backend": "prometheus",
+              "backend_id": "k8s_container:checkout",
+              "confidence": 0.9,
+              "entity": "checkout",
+              "evidence_ids": [
+                "6d4ae14fcd45efdc"
+              ],
+              "method": "display_name"
+            },
+            "frontend/dynatrace": {
+              "backend": "dynatrace",
+              "backend_id": "SERVICE-FRONTEND",
+              "confidence": 0.9,
+              "entity": "frontend",
+              "evidence_ids": [
+                "34b81255284068c3"
+              ],
+              "method": "display_name"
+            },
+            "frontend/experience": {
+              "backend": "experience",
+              "backend_id": "rum:frontend",
+              "confidence": 0.9,
+              "entity": "frontend",
+              "evidence_ids": [
+                "2610f1ffa97f68a9"
+              ],
+              "method": "display_name"
+            },
+            "frontend/prometheus": {
+              "backend": "prometheus",
+              "backend_id": "k8s_container:frontend",
+              "confidence": 0.9,
+              "entity": "frontend",
+              "evidence_ids": [
+                "d06fdc7694ff360b"
+              ],
+              "method": "display_name"
+            },
+            "ledger/dynatrace": {
+              "backend": "dynatrace",
+              "backend_id": "SERVICE-F48139",
+              "confidence": 0.6,
+              "entity": "ledger",
+              "evidence_ids": [
+                "a07e2c718e928dc0"
+              ],
+              "method": "metric_correlation"
+            },
+            "ledger/prometheus": {
+              "backend": "prometheus",
+              "backend_id": "k8s_container:ledger",
+              "confidence": 0.9,
+              "entity": "ledger",
+              "evidence_ids": [
+                "2abfce3709c8bb69"
+              ],
+              "method": "display_name"
+            },
+            "ledger/splunk": {
+              "backend": "splunk",
+              "backend_id": "app:gl-core:prod",
+              "confidence": 0.6,
+              "entity": "ledger",
+              "evidence_ids": [
+                "ab577382a405d74e"
+              ],
+              "method": "signature_correlation"
+            }
+          },
+          "latency_s": 0.037341916002333164,
+          "remediation": {
+            "action_class": "scale_capacity",
+            "description": "ledger cpu_saturation: sustained CPU saturation with worker queue growth. check per-service CPU throttling and worker queue depth; identify the workload increase; scale only after confirming downstream capacity",
+            "requires_privilege": true,
+            "reversible": true,
+            "rollback": "Restore the previous configuration for ledger after confirming health.",
+            "target_service": "ledger"
+          },
+          "retry_fired": false,
+          "validation": [
+            {
+              "check": "action_class_controlled",
+              "message": "action class is in the retrieved procedure vocabulary",
+              "severity": "info"
+            },
+            {
+              "check": "target_service_exists",
+              "message": "target service is known",
+              "severity": "info"
+            },
+            {
+              "check": "procedure_grounding",
+              "message": "proposal uses procedure language",
+              "severity": "info"
+            },
+            {
+              "check": "rollback_available",
+              "message": "reversible action has rollback guidance",
+              "severity": "info"
+            },
+            {
+              "check": "privilege_review",
+              "message": "human approval is required for this privileged action",
+              "severity": "warn"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "case_id": "fixture-03",
+      "result": {
+        "metrics": {
+          "ac_at_1": 1.0,
+          "ac_at_3": 1.0,
+          "groundedness": 1.0,
+          "mean_cost_inr": 0.0,
+          "p95_latency_s": 0.056247959000756964,
+          "reconciliation_recall": 0.5833333333333334,
+          "reconciliation_recall_hard": 0.2857142857142857,
+          "remediation_validity": 1.0
+        },
+        "truth": {
+          "code_location": null,
+          "fault_type": "memory_leak",
+          "hard_links": [
+            "splunk:app:gl-aca33b:prod",
+            "splunk:app:177627:prod",
+            "dynatrace:SERVICE-177627",
+            "experience:rum:177627",
+            "splunk:app:gl-core:prod",
+            "dynatrace:SERVICE-F48139",
+            "experience:rum:f48139"
+          ],
+          "root_cause_indicator": "Allocator: resident memory growth exceeded budget",
+          "root_cause_service": "checkout",
+          "true_ids": {
+            "checkout/dynatrace": "SERVICE-177627",
+            "checkout/experience": "rum:177627",
+            "checkout/prometheus": "k8s_container:checkout",
+            "checkout/splunk": "app:177627:prod",
+            "frontend/dynatrace": "SERVICE-FRONTEND",
+            "frontend/experience": "rum:frontend",
+            "frontend/prometheus": "k8s_container:frontend",
+            "frontend/splunk": "app:gl-aca33b:prod",
+            "ledger/dynatrace": "SERVICE-F48139",
+            "ledger/experience": "rum:f48139",
+            "ledger/prometheus": "k8s_container:ledger",
+            "ledger/splunk": "app:gl-core:prod"
+          }
+        },
+        "verdict": {
+          "answer": "checkout is the leading candidate for the memory_leak fault based on the observed evidence.",
+          "claims": [
+            {
+              "evidence_ids": [
+                "597d76a504ca0778",
+                "9c2c7bc2a7e535f8",
+                "3b48decc3c8dc159",
+                "afac2339d7349683"
+              ],
+              "text": "checkout is the leading candidate for the memory_leak fault based on the observed evidence.",
+              "verification_note": "cited observations support the claim",
+              "verified": true
+            },
+            {
+              "evidence_ids": [
+                "493eff8916975aa1",
+                "c798aab626007719",
+                "e278128af26bb9da",
+                "9c2c7bc2a7e535f8",
+                "3b48decc3c8dc159"
+              ],
+              "text": "The incident also affects user-facing service frontend through the dependency path.",
+              "verification_note": "cited observations support the claim",
+              "verified": true
+            }
+          ],
+          "cost_inr": 0.0,
+          "entity_map": {
+            "checkout/dynatrace": {
+              "backend": "dynatrace",
+              "backend_id": "SERVICE-177627",
+              "confidence": 0.6,
+              "entity": "checkout",
+              "evidence_ids": [
+                "c8a4a27ad2d399c3"
+              ],
+              "method": "metric_correlation"
+            },
+            "checkout/prometheus": {
+              "backend": "prometheus",
+              "backend_id": "k8s_container:checkout",
+              "confidence": 0.9,
+              "entity": "checkout",
+              "evidence_ids": [
+                "d3f5799aa48963b6"
+              ],
+              "method": "display_name"
+            },
+            "checkout/splunk": {
+              "backend": "splunk",
+              "backend_id": "app:177627:prod",
+              "confidence": 0.6,
+              "entity": "checkout",
+              "evidence_ids": [
+                "afac2339d7349683"
+              ],
+              "method": "signature_correlation"
+            },
+            "frontend/dynatrace": {
+              "backend": "dynatrace",
+              "backend_id": "SERVICE-FRONTEND",
+              "confidence": 0.9,
+              "entity": "frontend",
+              "evidence_ids": [
+                "eba8892c1813f106"
+              ],
+              "method": "display_name"
+            },
+            "frontend/experience": {
+              "backend": "experience",
+              "backend_id": "rum:frontend",
+              "confidence": 0.9,
+              "entity": "frontend",
+              "evidence_ids": [
+                "7aaf8ca856d626b1"
+              ],
+              "method": "display_name"
+            },
+            "frontend/prometheus": {
+              "backend": "prometheus",
+              "backend_id": "k8s_container:frontend",
+              "confidence": 0.9,
+              "entity": "frontend",
+              "evidence_ids": [
+                "e122a8c6630a1d4e"
+              ],
+              "method": "display_name"
+            },
+            "ledger/prometheus": {
+              "backend": "prometheus",
+              "backend_id": "k8s_container:ledger",
+              "confidence": 0.9,
+              "entity": "ledger",
+              "evidence_ids": [
+                "9925b4fff449f856"
+              ],
+              "method": "display_name"
+            }
+          },
+          "latency_s": 0.056247959000756964,
+          "remediation": {
+            "action_class": "restart_service",
+            "description": "checkout memory_leak: resident memory grows continuously and approaches the service limit. compare heap growth with release history; capture a heap profile; restart only after preserving diagnostic evidence and checking redundancy",
+            "requires_privilege": true,
+            "reversible": true,
+            "rollback": "Restore the previous configuration for checkout after confirming health.",
+            "target_service": "checkout"
+          },
+          "retry_fired": false,
+          "validation": [
+            {
+              "check": "action_class_controlled",
+              "message": "action class is in the retrieved procedure vocabulary",
+              "severity": "info"
+            },
+            {
+              "check": "target_service_exists",
+              "message": "target service is known",
+              "severity": "info"
+            },
+            {
+              "check": "procedure_grounding",
+              "message": "proposal uses procedure language",
+              "severity": "info"
+            },
+            {
+              "check": "rollback_available",
+              "message": "reversible action has rollback guidance",
+              "severity": "info"
+            },
+            {
+              "check": "privilege_review",
+              "message": "human approval is required for this privileged action",
+              "severity": "warn"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "case_id": "fixture-04",
+      "result": {
+        "metrics": {
+          "ac_at_1": 1.0,
+          "ac_at_3": 1.0,
+          "code_file_accuracy": 1.0,
+          "groundedness": 1.0,
+          "mean_cost_inr": 0.0,
+          "p95_latency_s": 0.05062895899754949,
+          "reconciliation_recall": 0.5,
+          "reconciliation_recall_hard": 0.14285714285714285,
+          "remediation_validity": 1.0
+        },
+        "truth": {
+          "code_location": "nidan/services/ledger.py",
+          "fault_type": "code_exception",
+          "hard_links": [
+            "splunk:app:gl-aca33b:prod",
+            "splunk:app:177627:prod",
+            "dynatrace:SERVICE-177627",
+            "experience:rum:177627",
+            "splunk:app:gl-core:prod",
+            "dynatrace:SERVICE-F48139",
+            "experience:rum:f48139"
+          ],
+          "root_cause_indicator": "LedgerWriter: KeyError in commit_transaction",
+          "root_cause_service": "ledger",
+          "true_ids": {
+            "checkout/dynatrace": "SERVICE-177627",
+            "checkout/experience": "rum:177627",
+            "checkout/prometheus": "k8s_container:checkout",
+            "checkout/splunk": "app:177627:prod",
+            "frontend/dynatrace": "SERVICE-FRONTEND",
+            "frontend/experience": "rum:frontend",
+            "frontend/prometheus": "k8s_container:frontend",
+            "frontend/splunk": "app:gl-aca33b:prod",
+            "ledger/dynatrace": "SERVICE-F48139",
+            "ledger/experience": "rum:f48139",
+            "ledger/prometheus": "k8s_container:ledger",
+            "ledger/splunk": "app:gl-core:prod"
+          }
+        },
+        "verdict": {
+          "answer": "ledger is the leading candidate for the code_exception fault based on the observed evidence.",
+          "claims": [
+            {
+              "evidence_ids": [
+                "300fb27538af3df1",
+                "08d8e0fbe4e53ce1",
+                "336d758478398808"
+              ],
+              "text": "ledger is the leading candidate for the code_exception fault based on the observed evidence.",
+              "verification_note": "cited observations support the claim",
+              "verified": true
+            },
+            {
+              "evidence_ids": [
+                "336d758478398808"
+              ],
+              "text": "The implicated code path is nidan/services/ledger.py.",
+              "verification_note": "cited observations support the claim",
+              "verified": true
+            },
+            {
+              "evidence_ids": [
+                "d4317097bed8f684",
+                "39a26377e3759776",
+                "412de3ecd2ea22d5",
+                "e1024a0bb02c894e",
+                "08d8e0fbe4e53ce1"
+              ],
+              "text": "The incident also affects user-facing service frontend through the dependency path.",
+              "verification_note": "cited observations support the claim",
+              "verified": true
+            }
+          ],
+          "cost_inr": 0.0,
+          "entity_map": {
+            "checkout/prometheus": {
+              "backend": "prometheus",
+              "backend_id": "k8s_container:checkout",
+              "confidence": 0.9,
+              "entity": "checkout",
+              "evidence_ids": [
+                "b80951e10dd338ec"
+              ],
+              "method": "display_name"
+            },
+            "frontend/dynatrace": {
+              "backend": "dynatrace",
+              "backend_id": "SERVICE-FRONTEND",
+              "confidence": 0.9,
+              "entity": "frontend",
+              "evidence_ids": [
+                "4378f1eaec026bda"
+              ],
+              "method": "display_name"
+            },
+            "frontend/experience": {
+              "backend": "experience",
+              "backend_id": "rum:frontend",
+              "confidence": 0.9,
+              "entity": "frontend",
+              "evidence_ids": [
+                "2168dc13e6572485"
+              ],
+              "method": "display_name"
+            },
+            "frontend/prometheus": {
+              "backend": "prometheus",
+              "backend_id": "k8s_container:frontend",
+              "confidence": 0.9,
+              "entity": "frontend",
+              "evidence_ids": [
+                "6af653b052ff3d3e"
+              ],
+              "method": "display_name"
+            },
+            "ledger/prometheus": {
+              "backend": "prometheus",
+              "backend_id": "k8s_container:ledger",
+              "confidence": 0.9,
+              "entity": "ledger",
+              "evidence_ids": [
+                "ab68038a4d9be81a"
+              ],
+              "method": "display_name"
+            },
+            "ledger/splunk": {
+              "backend": "splunk",
+              "backend_id": "app:gl-core:prod",
+              "confidence": 0.6,
+              "entity": "ledger",
+              "evidence_ids": [
+                "336d758478398808"
+              ],
+              "method": "signature_correlation"
+            }
+          },
+          "latency_s": 0.05062895899754949,
+          "remediation": {
+            "action_class": "rollback_release",
+            "description": "ledger code_exception: repeated application exception with a stable stack frame. group logs by stack frame; compare the deployed revision; roll back the faulty release after confirming the previous revision is healthy",
+            "requires_privilege": true,
+            "reversible": true,
+            "rollback": "Restore the previous configuration for ledger after confirming health.",
+            "target_service": "ledger"
+          },
+          "retry_fired": false,
+          "validation": [
+            {
+              "check": "action_class_controlled",
+              "message": "action class is in the retrieved procedure vocabulary",
+              "severity": "info"
+            },
+            {
+              "check": "target_service_exists",
+              "message": "target service is known",
+              "severity": "info"
+            },
+            {
+              "check": "procedure_grounding",
+              "message": "proposal uses procedure language",
+              "severity": "info"
+            },
+            {
+              "check": "rollback_available",
+              "message": "reversible action has rollback guidance",
+              "severity": "info"
+            },
+            {
+              "check": "privilege_review",
+              "message": "human approval is required for this privileged action",
+              "severity": "warn"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "case_id": "fixture-05",
+      "result": {
+        "metrics": {
+          "ac_at_1": 1.0,
+          "ac_at_3": 1.0,
+          "groundedness": 1.0,
+          "mean_cost_inr": 0.0,
+          "p95_latency_s": 0.05304825000348501,
+          "reconciliation_recall": 0.5833333333333334,
+          "reconciliation_recall_hard": 0.2857142857142857,
+          "remediation_validity": 1.0
+        },
+        "truth": {
+          "code_location": null,
+          "fault_type": "connection_pool",
+          "hard_links": [
+            "splunk:app:gl-aca33b:prod",
+            "splunk:app:177627:prod",
+            "dynatrace:SERVICE-177627",
+            "experience:rum:177627",
+            "splunk:app:gl-core:prod",
+            "dynatrace:SERVICE-F48139",
+            "experience:rum:f48139"
+          ],
+          "root_cause_indicator": "PoolAcquireTimeout: connection pool exhausted",
+          "root_cause_service": "checkout",
+          "true_ids": {
+            "checkout/dynatrace": "SERVICE-177627",
+            "checkout/experience": "rum:177627",
+            "checkout/prometheus": "k8s_container:checkout",
+            "checkout/splunk": "app:177627:prod",
+            "frontend/dynatrace": "SERVICE-FRONTEND",
+            "frontend/experience": "rum:frontend",
+            "frontend/prometheus": "k8s_container:frontend",
+            "frontend/splunk": "app:gl-aca33b:prod",
+            "ledger/dynatrace": "SERVICE-F48139",
+            "ledger/experience": "rum:f48139",
+            "ledger/prometheus": "k8s_container:ledger",
+            "ledger/splunk": "app:gl-core:prod"
+          }
+        },
+        "verdict": {
+          "answer": "checkout is the leading candidate for the connection_pool fault based on the observed evidence.",
+          "claims": [
+            {
+              "evidence_ids": [
+                "115991897000538e",
+                "5ce34bb152d1e0a8",
+                "db9800831c0574bc",
+                "a0c1609bd8065493",
+                "29bc40921b98fe74"
+              ],
+              "text": "checkout is the leading candidate for the connection_pool fault based on the observed evidence.",
+              "verification_note": "cited observations support the claim",
+              "verified": true
+            },
+            {
+              "evidence_ids": [
+                "e5c71ce26bfd5ecd",
+                "f0e02b176002286e",
+                "b04e9c18b1f61a2a",
+                "5ce34bb152d1e0a8",
+                "db9800831c0574bc"
+              ],
+              "text": "The incident also affects user-facing service frontend through the dependency path.",
+              "verification_note": "cited observations support the claim",
+              "verified": true
+            }
+          ],
+          "cost_inr": 0.0,
+          "entity_map": {
+            "checkout/prometheus": {
+              "backend": "prometheus",
+              "backend_id": "k8s_container:checkout",
+              "confidence": 0.9,
+              "entity": "checkout",
+              "evidence_ids": [
+                "63a73880921ceb1d"
+              ],
+              "method": "display_name"
+            },
+            "checkout/splunk": {
+              "backend": "splunk",
+              "backend_id": "app:177627:prod",
+              "confidence": 0.6,
+              "entity": "checkout",
+              "evidence_ids": [
+                "29bc40921b98fe74"
+              ],
+              "method": "signature_correlation"
+            },
+            "frontend/dynatrace": {
+              "backend": "dynatrace",
+              "backend_id": "SERVICE-FRONTEND",
+              "confidence": 0.9,
+              "entity": "frontend",
+              "evidence_ids": [
+                "48c332df4f84ddb0"
+              ],
+              "method": "display_name"
+            },
+            "frontend/experience": {
+              "backend": "experience",
+              "backend_id": "rum:frontend",
+              "confidence": 0.9,
+              "entity": "frontend",
+              "evidence_ids": [
+                "502f8cb8f2faf12f"
+              ],
+              "method": "display_name"
+            },
+            "frontend/prometheus": {
+              "backend": "prometheus",
+              "backend_id": "k8s_container:frontend",
+              "confidence": 0.9,
+              "entity": "frontend",
+              "evidence_ids": [
+                "eee62396ccb5dc63"
+              ],
+              "method": "display_name"
+            },
+            "frontend/splunk": {
+              "backend": "splunk",
+              "backend_id": "app:gl-aca33b:prod",
+              "confidence": 0.6,
+              "entity": "frontend",
+              "evidence_ids": [
+                "a0c1609bd8065493"
+              ],
+              "method": "impact_correlation"
+            },
+            "ledger/prometheus": {
+              "backend": "prometheus",
+              "backend_id": "k8s_container:ledger",
+              "confidence": 0.9,
+              "entity": "ledger",
+              "evidence_ids": [
+                "0963182d0bcbb7ab"
+              ],
+              "method": "display_name"
+            }
+          },
+          "latency_s": 0.05304825000348501,
+          "remediation": {
+            "action_class": "rollback_configuration",
+            "description": "checkout connection_pool: pool acquisition timeout and exhausted database connections. inspect pool active idle wait counts; compare database capacity and recent configuration changes; restore the last known pool size if the rollout reduced it",
+            "requires_privilege": true,
+            "reversible": true,
+            "rollback": "Restore the previous configuration for checkout after confirming health.",
+            "target_service": "checkout"
+          },
+          "retry_fired": false,
+          "validation": [
+            {
+              "check": "action_class_controlled",
+              "message": "action class is in the retrieved procedure vocabulary",
+              "severity": "info"
+            },
+            {
+              "check": "target_service_exists",
+              "message": "target service is known",
+              "severity": "info"
+            },
+            {
+              "check": "procedure_grounding",
+              "message": "proposal uses procedure language",
+              "severity": "info"
+            },
+            {
+              "check": "rollback_available",
+              "message": "reversible action has rollback guidance",
+              "severity": "info"
+            },
+            {
+              "check": "privilege_review",
+              "message": "human approval is required for this privileged action",
+              "severity": "warn"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "case_id": "fixture-06",
+      "result": {
+        "metrics": {
+          "ac_at_1": 1.0,
+          "ac_at_3": 1.0,
+          "groundedness": 1.0,
+          "mean_cost_inr": 0.0,
+          "p95_latency_s": 0.03980879198934417,
+          "reconciliation_recall": 0.6666666666666666,
+          "reconciliation_recall_hard": 0.42857142857142855,
+          "remediation_validity": 1.0
+        },
+        "truth": {
+          "code_location": null,
+          "fault_type": "cpu_saturation",
+          "hard_links": [
+            "splunk:app:gl-aca33b:prod",
+            "splunk:app:177627:prod",
+            "dynatrace:SERVICE-177627",
+            "experience:rum:177627",
+            "splunk:app:gl-core:prod",
+            "dynatrace:SERVICE-F48139",
+            "experience:rum:f48139"
+          ],
+          "root_cause_indicator": "WorkerLoop: sustained CPU saturation",
+          "root_cause_service": "ledger",
+          "true_ids": {
+            "checkout/dynatrace": "SERVICE-177627",
+            "checkout/experience": "rum:177627",
+            "checkout/prometheus": "k8s_container:checkout",
+            "checkout/splunk": "app:177627:prod",
+            "frontend/dynatrace": "SERVICE-FRONTEND",
+            "frontend/experience": "rum:frontend",
+            "frontend/prometheus": "k8s_container:frontend",
+            "frontend/splunk": "app:gl-aca33b:prod",
+            "ledger/dynatrace": "SERVICE-F48139",
+            "ledger/experience": "rum:f48139",
+            "ledger/prometheus": "k8s_container:ledger",
+            "ledger/splunk": "app:gl-core:prod"
+          }
+        },
+        "verdict": {
+          "answer": "ledger is the leading candidate for the cpu_saturation fault based on the observed evidence.",
+          "claims": [
+            {
+              "evidence_ids": [
+                "31eaa3682c2f50e7",
+                "254088bbdcf08bb5",
+                "e51c93a689664e48",
+                "00eaa1f73a947334"
+              ],
+              "text": "ledger is the leading candidate for the cpu_saturation fault based on the observed evidence.",
+              "verification_note": "cited observations support the claim",
+              "verified": true
+            },
+            {
+              "evidence_ids": [
+                "0153a345e9c646f9",
+                "fe802afa047dbeae",
+                "5689dcb2f64e0180",
+                "7b6efb3be95b9edd",
+                "254088bbdcf08bb5"
+              ],
+              "text": "The incident also affects user-facing service frontend through the dependency path.",
+              "verification_note": "cited observations support the claim",
+              "verified": true
+            }
+          ],
+          "cost_inr": 0.0,
+          "entity_map": {
+            "checkout/prometheus": {
+              "backend": "prometheus",
+              "backend_id": "k8s_container:checkout",
+              "confidence": 0.9,
+              "entity": "checkout",
+              "evidence_ids": [
+                "d4e47751a965be7b"
+              ],
+              "method": "display_name"
+            },
+            "frontend/dynatrace": {
+              "backend": "dynatrace",
+              "backend_id": "SERVICE-FRONTEND",
+              "confidence": 0.9,
+              "entity": "frontend",
+              "evidence_ids": [
+                "ab7c1a17e5ca428b"
+              ],
+              "method": "display_name"
+            },
+            "frontend/experience": {
+              "backend": "experience",
+              "backend_id": "rum:frontend",
+              "confidence": 0.9,
+              "entity": "frontend",
+              "evidence_ids": [
+                "e9e2111d96ef7f61"
+              ],
+              "method": "display_name"
+            },
+            "frontend/prometheus": {
+              "backend": "prometheus",
+              "backend_id": "k8s_container:frontend",
+              "confidence": 0.9,
+              "entity": "frontend",
+              "evidence_ids": [
+                "4476c482ad629e1a"
+              ],
+              "method": "display_name"
+            },
+            "frontend/splunk": {
+              "backend": "splunk",
+              "backend_id": "app:gl-aca33b:prod",
+              "confidence": 0.6,
+              "entity": "frontend",
+              "evidence_ids": [
+                "e51c93a689664e48"
+              ],
+              "method": "impact_correlation"
+            },
+            "ledger/dynatrace": {
+              "backend": "dynatrace",
+              "backend_id": "SERVICE-F48139",
+              "confidence": 0.6,
+              "entity": "ledger",
+              "evidence_ids": [
+                "ab434e28c41403a4"
+              ],
+              "method": "metric_correlation"
+            },
+            "ledger/prometheus": {
+              "backend": "prometheus",
+              "backend_id": "k8s_container:ledger",
+              "confidence": 0.9,
+              "entity": "ledger",
+              "evidence_ids": [
+                "bbdf3d47f2d70279"
+              ],
+              "method": "display_name"
+            },
+            "ledger/splunk": {
+              "backend": "splunk",
+              "backend_id": "app:gl-core:prod",
+              "confidence": 0.6,
+              "entity": "ledger",
+              "evidence_ids": [
+                "00eaa1f73a947334"
+              ],
+              "method": "signature_correlation"
+            }
+          },
+          "latency_s": 0.03980879198934417,
+          "remediation": {
+            "action_class": "scale_capacity",
+            "description": "ledger cpu_saturation: sustained CPU saturation with worker queue growth. check per-service CPU throttling and worker queue depth; identify the workload increase; scale only after confirming downstream capacity",
+            "requires_privilege": true,
+            "reversible": true,
+            "rollback": "Restore the previous configuration for ledger after confirming health.",
+            "target_service": "ledger"
+          },
+          "retry_fired": false,
+          "validation": [
+            {
+              "check": "action_class_controlled",
+              "message": "action class is in the retrieved procedure vocabulary",
+              "severity": "info"
+            },
+            {
+              "check": "target_service_exists",
+              "message": "target service is known",
+              "severity": "info"
+            },
+            {
+              "check": "procedure_grounding",
+              "message": "proposal uses procedure language",
+              "severity": "info"
+            },
+            {
+              "check": "rollback_available",
+              "message": "reversible action has rollback guidance",
+              "severity": "info"
+            },
+            {
+              "check": "privilege_review",
+              "message": "human approval is required for this privileged action",
+              "severity": "warn"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "case_id": "fixture-07",
+      "result": {
+        "metrics": {
+          "ac_at_1": 1.0,
+          "ac_at_3": 1.0,
+          "groundedness": 1.0,
+          "mean_cost_inr": 0.0,
+          "p95_latency_s": 0.04574366699671373,
+          "reconciliation_recall": 0.6666666666666666,
+          "reconciliation_recall_hard": 0.42857142857142855,
+          "remediation_validity": 1.0
+        },
+        "truth": {
+          "code_location": null,
+          "fault_type": "memory_leak",
+          "hard_links": [
+            "splunk:app:gl-aca33b:prod",
+            "splunk:app:177627:prod",
+            "dynatrace:SERVICE-177627",
+            "experience:rum:177627",
+            "splunk:app:gl-core:prod",
+            "dynatrace:SERVICE-F48139",
+            "experience:rum:f48139"
+          ],
+          "root_cause_indicator": "Allocator: resident memory growth exceeded budget",
+          "root_cause_service": "checkout",
+          "true_ids": {
+            "checkout/dynatrace": "SERVICE-177627",
+            "checkout/experience": "rum:177627",
+            "checkout/prometheus": "k8s_container:checkout",
+            "checkout/splunk": "app:177627:prod",
+            "frontend/dynatrace": "SERVICE-FRONTEND",
+            "frontend/experience": "rum:frontend",
+            "frontend/prometheus": "k8s_container:frontend",
+            "frontend/splunk": "app:gl-aca33b:prod",
+            "ledger/dynatrace": "SERVICE-F48139",
+            "ledger/experience": "rum:f48139",
+            "ledger/prometheus": "k8s_container:ledger",
+            "ledger/splunk": "app:gl-core:prod"
+          }
+        },
+        "verdict": {
+          "answer": "checkout is the leading candidate for the memory_leak fault based on the observed evidence.",
+          "claims": [
+            {
+              "evidence_ids": [
+                "4df96e3cf3b54c6a",
+                "6b691221c2271f46",
+                "3426e387f6ed408d",
+                "ea244db398469d5d",
+                "a8f2045b4fe8e519"
+              ],
+              "text": "checkout is the leading candidate for the memory_leak fault based on the observed evidence.",
+              "verification_note": "cited observations support the claim",
+              "verified": true
+            },
+            {
+              "evidence_ids": [
+                "11112bdd01c2c3ef",
+                "4efbe945ae9e2a02",
+                "3d14b2f766d9b9e0",
+                "6b691221c2271f46",
+                "3426e387f6ed408d"
+              ],
+              "text": "The incident also affects user-facing service frontend through the dependency path.",
+              "verification_note": "cited observations support the claim",
+              "verified": true
+            }
+          ],
+          "cost_inr": 0.0,
+          "entity_map": {
+            "checkout/dynatrace": {
+              "backend": "dynatrace",
+              "backend_id": "SERVICE-177627",
+              "confidence": 0.6,
+              "entity": "checkout",
+              "evidence_ids": [
+                "679142aafa848d89"
+              ],
+              "method": "metric_correlation"
+            },
+            "checkout/prometheus": {
+              "backend": "prometheus",
+              "backend_id": "k8s_container:checkout",
+              "confidence": 0.9,
+              "entity": "checkout",
+              "evidence_ids": [
+                "b53d724a18898f8c"
+              ],
+              "method": "display_name"
+            },
+            "checkout/splunk": {
+              "backend": "splunk",
+              "backend_id": "app:177627:prod",
+              "confidence": 0.6,
+              "entity": "checkout",
+              "evidence_ids": [
+                "a8f2045b4fe8e519"
+              ],
+              "method": "signature_correlation"
+            },
+            "frontend/dynatrace": {
+              "backend": "dynatrace",
+              "backend_id": "SERVICE-FRONTEND",
+              "confidence": 0.9,
+              "entity": "frontend",
+              "evidence_ids": [
+                "adbc77941b6c91c3"
+              ],
+              "method": "display_name"
+            },
+            "frontend/experience": {
+              "backend": "experience",
+              "backend_id": "rum:frontend",
+              "confidence": 0.9,
+              "entity": "frontend",
+              "evidence_ids": [
+                "04bfbda8c1a48955"
+              ],
+              "method": "display_name"
+            },
+            "frontend/prometheus": {
+              "backend": "prometheus",
+              "backend_id": "k8s_container:frontend",
+              "confidence": 0.9,
+              "entity": "frontend",
+              "evidence_ids": [
+                "c83f2929e721cc55"
+              ],
+              "method": "display_name"
+            },
+            "frontend/splunk": {
+              "backend": "splunk",
+              "backend_id": "app:gl-aca33b:prod",
+              "confidence": 0.6,
+              "entity": "frontend",
+              "evidence_ids": [
+                "ea244db398469d5d"
+              ],
+              "method": "impact_correlation"
+            },
+            "ledger/prometheus": {
+              "backend": "prometheus",
+              "backend_id": "k8s_container:ledger",
+              "confidence": 0.9,
+              "entity": "ledger",
+              "evidence_ids": [
+                "5843c66612121a33"
+              ],
+              "method": "display_name"
+            }
+          },
+          "latency_s": 0.04574366699671373,
+          "remediation": {
+            "action_class": "restart_service",
+            "description": "checkout memory_leak: resident memory grows continuously and approaches the service limit. compare heap growth with release history; capture a heap profile; restart only after preserving diagnostic evidence and checking redundancy",
+            "requires_privilege": true,
+            "reversible": true,
+            "rollback": "Restore the previous configuration for checkout after confirming health.",
+            "target_service": "checkout"
+          },
+          "retry_fired": false,
+          "validation": [
+            {
+              "check": "action_class_controlled",
+              "message": "action class is in the retrieved procedure vocabulary",
+              "severity": "info"
+            },
+            {
+              "check": "target_service_exists",
+              "message": "target service is known",
+              "severity": "info"
+            },
+            {
+              "check": "procedure_grounding",
+              "message": "proposal uses procedure language",
+              "severity": "info"
+            },
+            {
+              "check": "rollback_available",
+              "message": "reversible action has rollback guidance",
+              "severity": "info"
+            },
+            {
+              "check": "privilege_review",
+              "message": "human approval is required for this privileged action",
+              "severity": "warn"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "case_id": "fixture-08",
+      "result": {
+        "metrics": {
+          "ac_at_1": 1.0,
+          "ac_at_3": 1.0,
+          "code_file_accuracy": 1.0,
+          "groundedness": 1.0,
+          "mean_cost_inr": 0.0,
+          "p95_latency_s": 0.03896195799461566,
+          "reconciliation_recall": 0.6666666666666666,
+          "reconciliation_recall_hard": 0.42857142857142855,
+          "remediation_validity": 1.0
+        },
+        "truth": {
+          "code_location": "nidan/services/ledger.py",
+          "fault_type": "code_exception",
+          "hard_links": [
+            "splunk:app:gl-aca33b:prod",
+            "splunk:app:177627:prod",
+            "dynatrace:SERVICE-177627",
+            "experience:rum:177627",
+            "splunk:app:gl-core:prod",
+            "dynatrace:SERVICE-F48139",
+            "experience:rum:f48139"
+          ],
+          "root_cause_indicator": "LedgerWriter: KeyError in commit_transaction",
+          "root_cause_service": "ledger",
+          "true_ids": {
+            "checkout/dynatrace": "SERVICE-177627",
+            "checkout/experience": "rum:177627",
+            "checkout/prometheus": "k8s_container:checkout",
+            "checkout/splunk": "app:177627:prod",
+            "frontend/dynatrace": "SERVICE-FRONTEND",
+            "frontend/experience": "rum:frontend",
+            "frontend/prometheus": "k8s_container:frontend",
+            "frontend/splunk": "app:gl-aca33b:prod",
+            "ledger/dynatrace": "SERVICE-F48139",
+            "ledger/experience": "rum:f48139",
+            "ledger/prometheus": "k8s_container:ledger",
+            "ledger/splunk": "app:gl-core:prod"
+          }
+        },
+        "verdict": {
+          "answer": "ledger is the leading candidate for the code_exception fault based on the observed evidence.",
+          "claims": [
+            {
+              "evidence_ids": [
+                "4f0940f6f87a954f",
+                "74710f8efb2a9af8",
+                "78579bff0e5edbb2",
+                "139c575433dca45d"
+              ],
+              "text": "ledger is the leading candidate for the code_exception fault based on the observed evidence.",
+              "verification_note": "cited observations support the claim",
+              "verified": true
+            },
+            {
+              "evidence_ids": [
+                "139c575433dca45d"
+              ],
+              "text": "The implicated code path is nidan/services/ledger.py.",
+              "verification_note": "cited observations support the claim",
+              "verified": true
+            },
+            {
+              "evidence_ids": [
+                "e06155278e573e73",
+                "b417ebee908e9ba7",
+                "22e2122f1ffd6802",
+                "7f6762a8f3a2f366",
+                "74710f8efb2a9af8"
+              ],
+              "text": "The incident also affects user-facing service frontend through the dependency path.",
+              "verification_note": "cited observations support the claim",
+              "verified": true
+            }
+          ],
+          "cost_inr": 0.0,
+          "entity_map": {
+            "checkout/prometheus": {
+              "backend": "prometheus",
+              "backend_id": "k8s_container:checkout",
+              "confidence": 0.9,
+              "entity": "checkout",
+              "evidence_ids": [
+                "2a829c3cf35167a1"
+              ],
+              "method": "display_name"
+            },
+            "frontend/dynatrace": {
+              "backend": "dynatrace",
+              "backend_id": "SERVICE-FRONTEND",
+              "confidence": 0.9,
+              "entity": "frontend",
+              "evidence_ids": [
+                "bc6e63c4e1fa025e"
+              ],
+              "method": "display_name"
+            },
+            "frontend/experience": {
+              "backend": "experience",
+              "backend_id": "rum:frontend",
+              "confidence": 0.9,
+              "entity": "frontend",
+              "evidence_ids": [
+                "6279205d9b9d5696"
+              ],
+              "method": "display_name"
+            },
+            "frontend/prometheus": {
+              "backend": "prometheus",
+              "backend_id": "k8s_container:frontend",
+              "confidence": 0.9,
+              "entity": "frontend",
+              "evidence_ids": [
+                "a6e1f515e57d29ca"
+              ],
+              "method": "display_name"
+            },
+            "frontend/splunk": {
+              "backend": "splunk",
+              "backend_id": "app:gl-aca33b:prod",
+              "confidence": 0.6,
+              "entity": "frontend",
+              "evidence_ids": [
+                "78579bff0e5edbb2"
+              ],
+              "method": "impact_correlation"
+            },
+            "ledger/dynatrace": {
+              "backend": "dynatrace",
+              "backend_id": "SERVICE-F48139",
+              "confidence": 0.6,
+              "entity": "ledger",
+              "evidence_ids": [
+                "1ed0b29a70881a82"
+              ],
+              "method": "metric_correlation"
+            },
+            "ledger/prometheus": {
+              "backend": "prometheus",
+              "backend_id": "k8s_container:ledger",
+              "confidence": 0.9,
+              "entity": "ledger",
+              "evidence_ids": [
+                "7f81420af46e2c33"
+              ],
+              "method": "display_name"
+            },
+            "ledger/splunk": {
+              "backend": "splunk",
+              "backend_id": "app:gl-core:prod",
+              "confidence": 0.6,
+              "entity": "ledger",
+              "evidence_ids": [
+                "139c575433dca45d"
+              ],
+              "method": "signature_correlation"
+            }
+          },
+          "latency_s": 0.03896195799461566,
+          "remediation": {
+            "action_class": "rollback_release",
+            "description": "ledger code_exception: repeated application exception with a stable stack frame. group logs by stack frame; compare the deployed revision; roll back the faulty release after confirming the previous revision is healthy",
+            "requires_privilege": true,
+            "reversible": true,
+            "rollback": "Restore the previous configuration for ledger after confirming health.",
+            "target_service": "ledger"
+          },
+          "retry_fired": false,
+          "validation": [
+            {
+              "check": "action_class_controlled",
+              "message": "action class is in the retrieved procedure vocabulary",
+              "severity": "info"
+            },
+            {
+              "check": "target_service_exists",
+              "message": "target service is known",
+              "severity": "info"
+            },
+            {
+              "check": "procedure_grounding",
+              "message": "proposal uses procedure language",
+              "severity": "info"
+            },
+            {
+              "check": "rollback_available",
+              "message": "reversible action has rollback guidance",
+              "severity": "info"
+            },
+            {
+              "check": "privilege_review",
+              "message": "human approval is required for this privileged action",
+              "severity": "warn"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "case_id": "fixture-09",
+      "result": {
+        "metrics": {
+          "ac_at_1": 1.0,
+          "ac_at_3": 1.0,
+          "groundedness": 1.0,
+          "mean_cost_inr": 0.0,
+          "p95_latency_s": 0.03780704099335708,
+          "reconciliation_recall": 0.6666666666666666,
+          "reconciliation_recall_hard": 0.42857142857142855,
+          "remediation_validity": 1.0
+        },
+        "truth": {
+          "code_location": null,
+          "fault_type": "connection_pool",
+          "hard_links": [
+            "splunk:app:gl-aca33b:prod",
+            "splunk:app:177627:prod",
+            "dynatrace:SERVICE-177627",
+            "experience:rum:177627",
+            "splunk:app:gl-core:prod",
+            "dynatrace:SERVICE-F48139",
+            "experience:rum:f48139"
+          ],
+          "root_cause_indicator": "PoolAcquireTimeout: connection pool exhausted",
+          "root_cause_service": "ledger",
+          "true_ids": {
+            "checkout/dynatrace": "SERVICE-177627",
+            "checkout/experience": "rum:177627",
+            "checkout/prometheus": "k8s_container:checkout",
+            "checkout/splunk": "app:177627:prod",
+            "frontend/dynatrace": "SERVICE-FRONTEND",
+            "frontend/experience": "rum:frontend",
+            "frontend/prometheus": "k8s_container:frontend",
+            "frontend/splunk": "app:gl-aca33b:prod",
+            "ledger/dynatrace": "SERVICE-F48139",
+            "ledger/experience": "rum:f48139",
+            "ledger/prometheus": "k8s_container:ledger",
+            "ledger/splunk": "app:gl-core:prod"
+          }
+        },
+        "verdict": {
+          "answer": "ledger is the leading candidate for the connection_pool fault based on the observed evidence.",
+          "claims": [
+            {
+              "evidence_ids": [
+                "53fe46a3bed5f5ce",
+                "e1a1207eecb217d9",
+                "972acd86eb55b9d0"
+              ],
+              "text": "ledger is the leading candidate for the connection_pool fault based on the observed evidence.",
+              "verification_note": "cited observations support the claim",
+              "verified": true
+            },
+            {
+              "evidence_ids": [
+                "3bf9801a87ea9e6a",
+                "ceff05a231654221",
+                "5d2acda74dbfbb8b",
+                "e736c6dbe817b8e6",
+                "53fe46a3bed5f5ce"
+              ],
+              "text": "The incident also affects user-facing service frontend through the dependency path.",
+              "verification_note": "cited observations support the claim",
+              "verified": true
+            }
+          ],
+          "cost_inr": 0.0,
+          "entity_map": {
+            "checkout/dynatrace": {
+              "backend": "dynatrace",
+              "backend_id": "SERVICE-177627",
+              "confidence": 0.6,
+              "entity": "checkout",
+              "evidence_ids": [
+                "1b82e944525513d8"
+              ],
+              "method": "metric_correlation"
+            },
+            "checkout/prometheus": {
+              "backend": "prometheus",
+              "backend_id": "k8s_container:checkout",
+              "confidence": 0.9,
+              "entity": "checkout",
+              "evidence_ids": [
+                "806635b26624d09d"
+              ],
+              "method": "display_name"
+            },
+            "frontend/dynatrace": {
+              "backend": "dynatrace",
+              "backend_id": "SERVICE-FRONTEND",
+              "confidence": 0.9,
+              "entity": "frontend",
+              "evidence_ids": [
+                "b95b22b7e9e590af"
+              ],
+              "method": "display_name"
+            },
+            "frontend/experience": {
+              "backend": "experience",
+              "backend_id": "rum:frontend",
+              "confidence": 0.9,
+              "entity": "frontend",
+              "evidence_ids": [
+                "81b35d337b5e2e0f"
+              ],
+              "method": "display_name"
+            },
+            "frontend/prometheus": {
+              "backend": "prometheus",
+              "backend_id": "k8s_container:frontend",
+              "confidence": 0.9,
+              "entity": "frontend",
+              "evidence_ids": [
+                "fa8c7df35ddf3c15"
+              ],
+              "method": "display_name"
+            },
+            "frontend/splunk": {
+              "backend": "splunk",
+              "backend_id": "app:gl-aca33b:prod",
+              "confidence": 0.6,
+              "entity": "frontend",
+              "evidence_ids": [
+                "e1a1207eecb217d9"
+              ],
+              "method": "impact_correlation"
+            },
+            "ledger/prometheus": {
+              "backend": "prometheus",
+              "backend_id": "k8s_container:ledger",
+              "confidence": 0.9,
+              "entity": "ledger",
+              "evidence_ids": [
+                "38a946cc0dee1bb6"
+              ],
+              "method": "display_name"
+            },
+            "ledger/splunk": {
+              "backend": "splunk",
+              "backend_id": "app:gl-core:prod",
+              "confidence": 0.6,
+              "entity": "ledger",
+              "evidence_ids": [
+                "972acd86eb55b9d0"
+              ],
+              "method": "signature_correlation"
+            }
+          },
+          "latency_s": 0.03780704099335708,
+          "remediation": {
+            "action_class": "rollback_configuration",
+            "description": "ledger connection_pool: pool acquisition timeout and exhausted database connections. inspect pool active idle wait counts; compare database capacity and recent configuration changes; restore the last known pool size if the rollout reduced it",
+            "requires_privilege": true,
+            "reversible": true,
+            "rollback": "Restore the previous configuration for ledger after confirming health.",
+            "target_service": "ledger"
+          },
+          "retry_fired": false,
+          "validation": [
+            {
+              "check": "action_class_controlled",
+              "message": "action class is in the retrieved procedure vocabulary",
+              "severity": "info"
+            },
+            {
+              "check": "target_service_exists",
+              "message": "target service is known",
+              "severity": "info"
+            },
+            {
+              "check": "procedure_grounding",
+              "message": "proposal uses procedure language",
+              "severity": "info"
+            },
+            {
+              "check": "rollback_available",
+              "message": "reversible action has rollback guidance",
+              "severity": "info"
+            },
+            {
+              "check": "privilege_review",
+              "message": "human approval is required for this privileged action",
+              "severity": "warn"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "case_id": "fixture-10",
+      "result": {
+        "metrics": {
+          "ac_at_1": 1.0,
+          "ac_at_3": 1.0,
+          "groundedness": 1.0,
+          "mean_cost_inr": 0.0,
+          "p95_latency_s": 0.04825054100365378,
+          "reconciliation_recall": 0.6666666666666666,
+          "reconciliation_recall_hard": 0.42857142857142855,
+          "remediation_validity": 1.0
+        },
+        "truth": {
+          "code_location": null,
+          "fault_type": "cpu_saturation",
+          "hard_links": [
+            "splunk:app:gl-aca33b:prod",
+            "splunk:app:177627:prod",
+            "dynatrace:SERVICE-177627",
+            "experience:rum:177627",
+            "splunk:app:gl-core:prod",
+            "dynatrace:SERVICE-F48139",
+            "experience:rum:f48139"
+          ],
+          "root_cause_indicator": "WorkerLoop: sustained CPU saturation",
+          "root_cause_service": "ledger",
+          "true_ids": {
+            "checkout/dynatrace": "SERVICE-177627",
+            "checkout/experience": "rum:177627",
+            "checkout/prometheus": "k8s_container:checkout",
+            "checkout/splunk": "app:177627:prod",
+            "frontend/dynatrace": "SERVICE-FRONTEND",
+            "frontend/experience": "rum:frontend",
+            "frontend/prometheus": "k8s_container:frontend",
+            "frontend/splunk": "app:gl-aca33b:prod",
+            "ledger/dynatrace": "SERVICE-F48139",
+            "ledger/experience": "rum:f48139",
+            "ledger/prometheus": "k8s_container:ledger",
+            "ledger/splunk": "app:gl-core:prod"
+          }
+        },
+        "verdict": {
+          "answer": "ledger is the leading candidate for the cpu_saturation fault based on the observed evidence.",
+          "claims": [
+            {
+              "evidence_ids": [
+                "b439a3f77515baa9",
+                "1346278f2078ea7d",
+                "676d60bdc30e7273"
+              ],
+              "text": "ledger is the leading candidate for the cpu_saturation fault based on the observed evidence.",
+              "verification_note": "cited observations support the claim",
+              "verified": true
+            },
+            {
+              "evidence_ids": [
+                "36de09cbfafc3204",
+                "02f884801cc8ef09",
+                "7de9a5ef568695b8",
+                "00dab2ba72cb287b",
+                "b439a3f77515baa9"
+              ],
+              "text": "The incident also affects user-facing service frontend through the dependency path.",
+              "verification_note": "cited observations support the claim",
+              "verified": true
+            }
+          ],
+          "cost_inr": 0.0,
+          "entity_map": {
+            "checkout/dynatrace": {
+              "backend": "dynatrace",
+              "backend_id": "SERVICE-177627",
+              "confidence": 0.6,
+              "entity": "checkout",
+              "evidence_ids": [
+                "ed609b666ea2c7bb"
+              ],
+              "method": "metric_correlation"
+            },
+            "checkout/prometheus": {
+              "backend": "prometheus",
+              "backend_id": "k8s_container:checkout",
+              "confidence": 0.9,
+              "entity": "checkout",
+              "evidence_ids": [
+                "4b16de14e0d8d731"
+              ],
+              "method": "display_name"
+            },
+            "frontend/dynatrace": {
+              "backend": "dynatrace",
+              "backend_id": "SERVICE-FRONTEND",
+              "confidence": 0.9,
+              "entity": "frontend",
+              "evidence_ids": [
+                "aa456a69392858ad"
+              ],
+              "method": "display_name"
+            },
+            "frontend/experience": {
+              "backend": "experience",
+              "backend_id": "rum:frontend",
+              "confidence": 0.9,
+              "entity": "frontend",
+              "evidence_ids": [
+                "8c1272a57f5817e5"
+              ],
+              "method": "display_name"
+            },
+            "frontend/prometheus": {
+              "backend": "prometheus",
+              "backend_id": "k8s_container:frontend",
+              "confidence": 0.9,
+              "entity": "frontend",
+              "evidence_ids": [
+                "83eb3d24caee6b68"
+              ],
+              "method": "display_name"
+            },
+            "frontend/splunk": {
+              "backend": "splunk",
+              "backend_id": "app:gl-aca33b:prod",
+              "confidence": 0.6,
+              "entity": "frontend",
+              "evidence_ids": [
+                "1346278f2078ea7d"
+              ],
+              "method": "impact_correlation"
+            },
+            "ledger/prometheus": {
+              "backend": "prometheus",
+              "backend_id": "k8s_container:ledger",
+              "confidence": 0.9,
+              "entity": "ledger",
+              "evidence_ids": [
+                "04869659e10c9ac9"
+              ],
+              "method": "display_name"
+            },
+            "ledger/splunk": {
+              "backend": "splunk",
+              "backend_id": "app:gl-core:prod",
+              "confidence": 0.6,
+              "entity": "ledger",
+              "evidence_ids": [
+                "676d60bdc30e7273"
+              ],
+              "method": "signature_correlation"
+            }
+          },
+          "latency_s": 0.04825054100365378,
+          "remediation": {
+            "action_class": "scale_capacity",
+            "description": "ledger cpu_saturation: sustained CPU saturation with worker queue growth. check per-service CPU throttling and worker queue depth; identify the workload increase; scale only after confirming downstream capacity",
+            "requires_privilege": true,
+            "reversible": true,
+            "rollback": "Restore the previous configuration for ledger after confirming health.",
+            "target_service": "ledger"
+          },
+          "retry_fired": false,
+          "validation": [
+            {
+              "check": "action_class_controlled",
+              "message": "action class is in the retrieved procedure vocabulary",
+              "severity": "info"
+            },
+            {
+              "check": "target_service_exists",
+              "message": "target service is known",
+              "severity": "info"
+            },
+            {
+              "check": "procedure_grounding",
+              "message": "proposal uses procedure language",
+              "severity": "info"
+            },
+            {
+              "check": "rollback_available",
+              "message": "reversible action has rollback guidance",
+              "severity": "info"
+            },
+            {
+              "check": "privilege_review",
+              "message": "human approval is required for this privileged action",
+              "severity": "warn"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "case_id": "fixture-11",
+      "result": {
+        "metrics": {
+          "ac_at_1": 1.0,
+          "ac_at_3": 1.0,
+          "groundedness": 1.0,
+          "mean_cost_inr": 0.0,
+          "p95_latency_s": 0.0680220000067493,
+          "reconciliation_recall": 0.6666666666666666,
+          "reconciliation_recall_hard": 0.42857142857142855,
+          "remediation_validity": 1.0
+        },
+        "truth": {
+          "code_location": null,
+          "fault_type": "memory_leak",
+          "hard_links": [
+            "splunk:app:gl-aca33b:prod",
+            "splunk:app:177627:prod",
+            "dynatrace:SERVICE-177627",
+            "experience:rum:177627",
+            "splunk:app:gl-core:prod",
+            "dynatrace:SERVICE-F48139",
+            "experience:rum:f48139"
+          ],
+          "root_cause_indicator": "Allocator: resident memory growth exceeded budget",
+          "root_cause_service": "ledger",
+          "true_ids": {
+            "checkout/dynatrace": "SERVICE-177627",
+            "checkout/experience": "rum:177627",
+            "checkout/prometheus": "k8s_container:checkout",
+            "checkout/splunk": "app:177627:prod",
+            "frontend/dynatrace": "SERVICE-FRONTEND",
+            "frontend/experience": "rum:frontend",
+            "frontend/prometheus": "k8s_container:frontend",
+            "frontend/splunk": "app:gl-aca33b:prod",
+            "ledger/dynatrace": "SERVICE-F48139",
+            "ledger/experience": "rum:f48139",
+            "ledger/prometheus": "k8s_container:ledger",
+            "ledger/splunk": "app:gl-core:prod"
+          }
+        },
+        "verdict": {
+          "answer": "ledger is the leading candidate for the memory_leak fault based on the observed evidence.",
+          "claims": [
+            {
+              "evidence_ids": [
+                "5eff9ac49cdaa199",
+                "68505b422ef85883",
+                "92d54546ec1ecd0e"
+              ],
+              "text": "ledger is the leading candidate for the memory_leak fault based on the observed evidence.",
+              "verification_note": "cited observations support the claim",
+              "verified": true
+            },
+            {
+              "evidence_ids": [
+                "253fc2a66405e14f",
+                "96befa454debcca3",
+                "bd222598ff3fb9d7",
+                "327b9a8e3c74b4d6",
+                "5eff9ac49cdaa199"
+              ],
+              "text": "The incident also affects user-facing service frontend through the dependency path.",
+              "verification_note": "cited observations support the claim",
+              "verified": true
+            }
+          ],
+          "cost_inr": 0.0,
+          "entity_map": {
+            "checkout/dynatrace": {
+              "backend": "dynatrace",
+              "backend_id": "SERVICE-177627",
+              "confidence": 0.6,
+              "entity": "checkout",
+              "evidence_ids": [
+                "2c709525d514e720"
+              ],
+              "method": "metric_correlation"
+            },
+            "checkout/prometheus": {
+              "backend": "prometheus",
+              "backend_id": "k8s_container:checkout",
+              "confidence": 0.9,
+              "entity": "checkout",
+              "evidence_ids": [
+                "c4fd3e450ba4bc19"
+              ],
+              "method": "display_name"
+            },
+            "frontend/dynatrace": {
+              "backend": "dynatrace",
+              "backend_id": "SERVICE-FRONTEND",
+              "confidence": 0.9,
+              "entity": "frontend",
+              "evidence_ids": [
+                "e3eb1580706cec69"
+              ],
+              "method": "display_name"
+            },
+            "frontend/experience": {
+              "backend": "experience",
+              "backend_id": "rum:frontend",
+              "confidence": 0.9,
+              "entity": "frontend",
+              "evidence_ids": [
+                "cdff1070bc8983a6"
+              ],
+              "method": "display_name"
+            },
+            "frontend/prometheus": {
+              "backend": "prometheus",
+              "backend_id": "k8s_container:frontend",
+              "confidence": 0.9,
+              "entity": "frontend",
+              "evidence_ids": [
+                "3c223f8afaf77c38"
+              ],
+              "method": "display_name"
+            },
+            "frontend/splunk": {
+              "backend": "splunk",
+              "backend_id": "app:gl-aca33b:prod",
+              "confidence": 0.6,
+              "entity": "frontend",
+              "evidence_ids": [
+                "68505b422ef85883"
+              ],
+              "method": "impact_correlation"
+            },
+            "ledger/prometheus": {
+              "backend": "prometheus",
+              "backend_id": "k8s_container:ledger",
+              "confidence": 0.9,
+              "entity": "ledger",
+              "evidence_ids": [
+                "d31fe0709ed63b36"
+              ],
+              "method": "display_name"
+            },
+            "ledger/splunk": {
+              "backend": "splunk",
+              "backend_id": "app:gl-core:prod",
+              "confidence": 0.6,
+              "entity": "ledger",
+              "evidence_ids": [
+                "92d54546ec1ecd0e"
+              ],
+              "method": "signature_correlation"
+            }
+          },
+          "latency_s": 0.0680220000067493,
+          "remediation": {
+            "action_class": "restart_service",
+            "description": "ledger memory_leak: resident memory grows continuously and approaches the service limit. compare heap growth with release history; capture a heap profile; restart only after preserving diagnostic evidence and checking redundancy",
+            "requires_privilege": true,
+            "reversible": true,
+            "rollback": "Restore the previous configuration for ledger after confirming health.",
+            "target_service": "ledger"
+          },
+          "retry_fired": false,
+          "validation": [
+            {
+              "check": "action_class_controlled",
+              "message": "action class is in the retrieved procedure vocabulary",
+              "severity": "info"
+            },
+            {
+              "check": "target_service_exists",
+              "message": "target service is known",
+              "severity": "info"
+            },
+            {
+              "check": "procedure_grounding",
+              "message": "proposal uses procedure language",
+              "severity": "info"
+            },
+            {
+              "check": "rollback_available",
+              "message": "reversible action has rollback guidance",
+              "severity": "info"
+            },
+            {
+              "check": "privilege_review",
+              "message": "human approval is required for this privileged action",
+              "severity": "warn"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "case_id": "fixture-12",
+      "result": {
+        "metrics": {
+          "ac_at_1": 1.0,
+          "ac_at_3": 1.0,
+          "code_file_accuracy": 1.0,
+          "groundedness": 1.0,
+          "mean_cost_inr": 0.0,
+          "p95_latency_s": 0.05530799999542069,
+          "reconciliation_recall": 0.5833333333333334,
+          "reconciliation_recall_hard": 0.2857142857142857,
+          "remediation_validity": 1.0
+        },
+        "truth": {
+          "code_location": "nidan/services/ledger.py",
+          "fault_type": "code_exception",
+          "hard_links": [
+            "splunk:app:gl-aca33b:prod",
+            "splunk:app:177627:prod",
+            "dynatrace:SERVICE-177627",
+            "experience:rum:177627",
+            "splunk:app:gl-core:prod",
+            "dynatrace:SERVICE-F48139",
+            "experience:rum:f48139"
+          ],
+          "root_cause_indicator": "LedgerWriter: KeyError in commit_transaction",
+          "root_cause_service": "ledger",
+          "true_ids": {
+            "checkout/dynatrace": "SERVICE-177627",
+            "checkout/experience": "rum:177627",
+            "checkout/prometheus": "k8s_container:checkout",
+            "checkout/splunk": "app:177627:prod",
+            "frontend/dynatrace": "SERVICE-FRONTEND",
+            "frontend/experience": "rum:frontend",
+            "frontend/prometheus": "k8s_container:frontend",
+            "frontend/splunk": "app:gl-aca33b:prod",
+            "ledger/dynatrace": "SERVICE-F48139",
+            "ledger/experience": "rum:f48139",
+            "ledger/prometheus": "k8s_container:ledger",
+            "ledger/splunk": "app:gl-core:prod"
+          }
+        },
+        "verdict": {
+          "answer": "ledger is the leading candidate for the code_exception fault based on the observed evidence.",
+          "claims": [
+            {
+              "evidence_ids": [
+                "5881783238716e6a",
+                "fb50426f82698deb",
+                "dc1b2f07b86f6832"
+              ],
+              "text": "ledger is the leading candidate for the code_exception fault based on the observed evidence.",
+              "verification_note": "cited observations support the claim",
+              "verified": true
+            },
+            {
+              "evidence_ids": [
+                "dc1b2f07b86f6832"
+              ],
+              "text": "The implicated code path is nidan/services/ledger.py.",
+              "verification_note": "cited observations support the claim",
+              "verified": true
+            },
+            {
+              "evidence_ids": [
+                "5d700aa97e351e15",
+                "fcd210ee2bef60f5",
+                "fb87145521c14740",
+                "ef27ca69afb91725",
+                "5881783238716e6a"
+              ],
+              "text": "The incident also affects user-facing service frontend through the dependency path.",
+              "verification_note": "cited observations support the claim",
+              "verified": true
+            }
+          ],
+          "cost_inr": 0.0,
+          "entity_map": {
+            "checkout/prometheus": {
+              "backend": "prometheus",
+              "backend_id": "k8s_container:checkout",
+              "confidence": 0.9,
+              "entity": "checkout",
+              "evidence_ids": [
+                "f5dbb91499077283"
+              ],
+              "method": "display_name"
+            },
+            "frontend/dynatrace": {
+              "backend": "dynatrace",
+              "backend_id": "SERVICE-FRONTEND",
+              "confidence": 0.9,
+              "entity": "frontend",
+              "evidence_ids": [
+                "756bb75e41c4b052"
+              ],
+              "method": "display_name"
+            },
+            "frontend/experience": {
+              "backend": "experience",
+              "backend_id": "rum:frontend",
+              "confidence": 0.9,
+              "entity": "frontend",
+              "evidence_ids": [
+                "495e7ff3b1749556"
+              ],
+              "method": "display_name"
+            },
+            "frontend/prometheus": {
+              "backend": "prometheus",
+              "backend_id": "k8s_container:frontend",
+              "confidence": 0.9,
+              "entity": "frontend",
+              "evidence_ids": [
+                "8c06e5a38eab773b"
+              ],
+              "method": "display_name"
+            },
+            "frontend/splunk": {
+              "backend": "splunk",
+              "backend_id": "app:gl-aca33b:prod",
+              "confidence": 0.6,
+              "entity": "frontend",
+              "evidence_ids": [
+                "fb50426f82698deb"
+              ],
+              "method": "impact_correlation"
+            },
+            "ledger/prometheus": {
+              "backend": "prometheus",
+              "backend_id": "k8s_container:ledger",
+              "confidence": 0.9,
+              "entity": "ledger",
+              "evidence_ids": [
+                "cb368c72d79730cf"
+              ],
+              "method": "display_name"
+            },
+            "ledger/splunk": {
+              "backend": "splunk",
+              "backend_id": "app:gl-core:prod",
+              "confidence": 0.6,
+              "entity": "ledger",
+              "evidence_ids": [
+                "dc1b2f07b86f6832"
+              ],
+              "method": "signature_correlation"
+            }
+          },
+          "latency_s": 0.05530799999542069,
+          "remediation": {
+            "action_class": "rollback_release",
+            "description": "ledger code_exception: repeated application exception with a stable stack frame. group logs by stack frame; compare the deployed revision; roll back the faulty release after confirming the previous revision is healthy",
+            "requires_privilege": true,
+            "reversible": true,
+            "rollback": "Restore the previous configuration for ledger after confirming health.",
+            "target_service": "ledger"
+          },
+          "retry_fired": false,
+          "validation": [
+            {
+              "check": "action_class_controlled",
+              "message": "action class is in the retrieved procedure vocabulary",
+              "severity": "info"
+            },
+            {
+              "check": "target_service_exists",
+              "message": "target service is known",
+              "severity": "info"
+            },
+            {
+              "check": "procedure_grounding",
+              "message": "proposal uses procedure language",
+              "severity": "info"
+            },
+            {
+              "check": "rollback_available",
+              "message": "reversible action has rollback guidance",
+              "severity": "info"
+            },
+            {
+              "check": "privilege_review",
+              "message": "human approval is required for this privileged action",
+              "severity": "warn"
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "created_at": "2026-10-16T11:45:12.377336+00:00",
+  "fingerprint": {
+    "abstention_threshold": 0.45,
+    "alert_dedup_seconds": 300,
+    "alias_fraction": 0.5,
+    "api_max_investigations": 32,
+    "api_workers": 2,
+    "cache_enabled": true,
+    "data_source": "fixtures",
+    "enable_decoys": false,
+    "enable_experience": true,
+    "enable_knowledge": true,
+    "enable_retry": true,
+    "enable_topology": true,
+    "enable_validator": true,
+    "judge_deployment": "",
+    "judge_provider": "auto",
+    "judge_rubric_version": "judge-v1",
+    "judge_sample_rate": 0.3,
+    "knowledge_backend": "memory",
+    "langfuse_endpoint": "",
+    "live_dynatrace_metric": "dt.service.request.response_time",
+    "live_metric": "container_cpu_usage_seconds_total",
+    "live_result_limit": 1000,
+    "live_scope": "prod",
+    "live_window_minutes": 30,
+    "llm_model": "claude-sonnet",
+    "llm_model_cheap": "claude-haiku",
+    "llm_model_cheap_version": "",
+    "llm_model_version": "",
+    "llm_provider": "offline",
+    "llm_temperature": 0.0,
+    "max_tool_calls": 30,
+    "mcp_endpoints": {},
+    "mcp_max_response_bytes": 2000000,
+    "mcp_protocol_version": "2025-03-26",
+    "mcp_timeout_s": 15.0,
+    "mcp_tool_arguments": {},
+    "mcp_tool_names": {},
+    "opaque_fraction": 0.5,
+    "prompt_version": "p3-v1",
+    "reconcile_mode": "agent",
+    "resolved_generator": "offline",
+    "resolved_generator_family": "rules",
+    "resolved_judge": "disabled",
+    "token_pricing": {},
+    "tool_surface": "curated",
+    "unified_mode": false,
+    "usd_to_inr": null
+  },
+  "judge": {
+    "records": [],
+    "status": "disabled_no_credentials",
+    "total_cost_inr": 0
+  },
+  "judge_case_ids": [
+    "fixture-01",
+    "fixture-04"
+  ],
+  "metrics": {
+    "ac_at_1": 1.0,
+    "ac_at_3": 1.0,
+    "code_file_accuracy": 1.0,
+    "groundedness": 1.0,
+    "mean_cost_inr": 0.0,
+    "p95_latency_s": 0.06154627745345351,
+    "reconciliation_recall": 0.6180555555555556,
+    "reconciliation_recall_hard": 0.3452380952380952,
+    "remediation_validity": 1.0
+  },
+  "name": "phase3-initial-offline-reference",
+  "provider": "offline",
+  "provider_family": "rules",
+  "reference_note": "Initial fixture reference generated for Phase 3. Pending teammate review; not a benchmark or hosted-model result.",
+  "run_id": "20261016T114512377167Z-32fc09ebe199"
+}

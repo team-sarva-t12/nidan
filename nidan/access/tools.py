@@ -1,0 +1,302 @@
+"""Expose fixture telemetry through the same read-only vendor silos as live tools."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from collections.abc import Mapping
+from datetime import datetime
+
+from nidan.access.entities import EntityRegistry
+from nidan.config.settings import settings
+from nidan.knowledge.store import model_document
+from nidan.models import Observation, ServiceEdge, ToolError
+from nidan.signal.detection import detect_anomalies, normalize_counter_metrics
+from nidan.signal.logs import template_logs
+
+_TOOL_DESCRIPTIONS = {
+    "detect_anomalies": "Find sustained telemetry changes in Prometheus anchor identifiers.",
+    "get_service_topology": "Read dependency edges in the selected topology namespace.",
+    "list_entities": "List identifiers exposed by one backend without revealing opaque mappings.",
+    "get_entity_details": "Read display metadata for a Dynatrace service identifier.",
+    "search_logs": "Search templated logs by a Splunk service identifier.",
+    "query_metric": "Read metric samples for a Dynatrace service identifier.",
+    "get_user_impact": "Read user-visible symptoms through the experience namespace.",
+    "search_knowledge": "Retrieve runbooks and postmortems matching the observed signature.",
+}
+
+
+def _observation(
+    *,
+    case_id: str,
+    kind: str,
+    source: str,
+    service: str,
+    summary: str,
+    payload: Mapping[str, object],
+    query: str | None = None,
+    timestamp: datetime | None = None,
+) -> Observation:
+    canonical = json.dumps(
+        {"case": case_id, "kind": kind, "source": source, "service": service, "payload": payload},
+        sort_keys=True,
+        default=str,
+    )
+    observation_id = hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:16]
+    return Observation(
+        observation_id=observation_id,
+        kind=kind,
+        source=source,
+        service=service,
+        timestamp=timestamp,
+        summary=summary,
+        payload=dict(payload),
+        query=query,
+    )
+
+
+class FixtureTool:
+    """Bind one approved tool name to an incident while hiding the scoring-only truth map."""
+
+    read_only = True
+
+    def __init__(
+        self,
+        name: str,
+        case: Mapping[str, object],
+        *,
+        knowledge_store: object | None = None,
+    ) -> None:
+        if name not in _TOOL_DESCRIPTIONS:
+            raise ValueError(f"unsupported tool name: {name}")
+        self.name = name
+        self.description = _TOOL_DESCRIPTIONS[name]
+        self._case = case
+        self._case_id = str(case["case_id"])
+        self._entities = case["entities"]
+        if not isinstance(self._entities, EntityRegistry):
+            raise TypeError("fixture case entities must use EntityRegistry")
+        self._knowledge_store = knowledge_store
+
+    def __call__(self, **kwargs: object) -> list[Observation]:
+        dispatch = {
+            "detect_anomalies": self._detect_anomalies,
+            "get_service_topology": self._get_service_topology,
+            "list_entities": self._list_entities,
+            "get_entity_details": self._get_entity_details,
+            "search_logs": self._search_logs,
+            "query_metric": self._query_metric,
+            "get_user_impact": self._get_user_impact,
+            "search_knowledge": self._search_knowledge,
+        }
+        return dispatch[self.name](**kwargs)
+
+    def _resolve(self, backend: str, identifier: object, *, expected: str) -> str:
+        if not isinstance(identifier, str) or not identifier:
+            raise ToolError(f"{self.name} requires an identifier listed by {expected}")
+        if settings.unified_mode and identifier in self._case["services"]:
+            return identifier
+        service = self._entities.resolve(backend, identifier)
+        if service is None:
+            raise ToolError(f"{self.name} expects the {backend} namespace; use {expected}")
+        return service
+
+    def _detect_anomalies(self, **kwargs: object) -> list[Observation]:
+        identifier = kwargs.get("service_id")
+        service = None if identifier is None else self._resolve("prometheus", identifier, expected="detect_anomalies")
+        anomalies = detect_anomalies(self._case["metrics"])
+        selected = [item for item in anomalies if service is None or item.service == service]
+        return [
+            _observation(
+                case_id=self._case_id,
+                kind="anomaly",
+                source="prometheus",
+                service=item.service,
+                summary=f"{item.metric} {item.direction} at {item.onset}",
+                timestamp=item.onset,
+                payload=item.model_dump(mode="json"),
+                query="median/MAD sustained-run detector",
+            )
+            for item in selected
+        ]
+
+    def _get_service_topology(self, **kwargs: object) -> list[Observation]:
+        namespace = str(kwargs.get("namespace", "tempo"))
+        if namespace not in {"tempo", "dynatrace"}:
+            raise ToolError("get_service_topology supports tempo (Prometheus) or dynatrace namespaces")
+        backend = "dynatrace" if namespace == "dynatrace" else "prometheus"
+        expected = "list_entities"
+        identifier = kwargs.get("service_id")
+        service = None if identifier is None else self._resolve(backend, identifier, expected=expected)
+        observations = []
+        for edge in self._case["edges"]:
+            if service is not None and service not in {edge["caller"], edge["callee"]}:
+                continue
+            item = ServiceEdge.model_validate(edge)
+            observations.append(
+                _observation(
+                    case_id=self._case_id,
+                    kind="topology",
+                    source=namespace,
+                    service=item.caller,
+                    summary=f"{item.caller} depends on {item.callee}",
+                    payload=item.model_dump(),
+                )
+            )
+        return observations
+
+    def _list_entities(self, **kwargs: object) -> list[Observation]:
+        backend = str(kwargs.get("backend", "prometheus"))
+        try:
+            listing = self._entities.listing(backend)
+        except ValueError as exc:
+            raise ToolError(f"list_entities supports {', '.join(self._entities.backends)}") from exc
+        if settings.unified_mode:
+            listing = [
+                {"backend_id": item["backend_id"], "display_name": service}
+                for service, item in zip(self._case["services"], listing, strict=True)
+            ]
+        return [
+            _observation(
+                case_id=self._case_id,
+                kind="entity",
+                source=backend,
+                service=item["display_name"] or "unknown",
+                summary=f"{backend} entity {item['backend_id']}",
+                payload=item,
+            )
+            for item in listing
+        ]
+
+    def _get_entity_details(self, **kwargs: object) -> list[Observation]:
+        backend = str(kwargs.get("backend", "dynatrace"))
+        if backend != "dynatrace":
+            raise ToolError("get_entity_details expects Dynatrace identifiers")
+        service = self._resolve("dynatrace", kwargs.get("entity_id"), expected="list_entities")
+        display_name = (
+            service
+            if settings.unified_mode or self._entities.method("dynatrace", str(kwargs["entity_id"])) != "opaque"
+            else ""
+        )
+        return [
+            _observation(
+                case_id=self._case_id,
+                kind="entity_detail",
+                source="dynatrace",
+                service=display_name or "unknown",
+                summary=f"Dynatrace entity {kwargs['entity_id']}",
+                payload={"backend_id": kwargs["entity_id"], "display_name": display_name},
+            )
+        ]
+
+    def _search_logs(self, **kwargs: object) -> list[Observation]:
+        """Bound context growth on real benchmarks while retaining the latest source records."""
+        service = self._resolve("splunk", kwargs.get("service_id"), expected="list_entities")
+        records = [record for record in self._case["logs"] if record["service"] == service]
+        records = sorted(records, key=lambda row: str(row.get("timestamp") or ""))[-settings.live_result_limit :]
+        templated = [
+            {key: value for key, value in record.items() if key != "service"} for record in template_logs(records)
+        ]
+        return [
+            _observation(
+                case_id=self._case_id,
+                kind="logs",
+                source="splunk",
+                service=(
+                    service
+                    if settings.unified_mode or self._entities.method("splunk", str(kwargs["service_id"])) == "name"
+                    else "unknown"
+                ),
+                summary=f"{len(templated)} templated log records",
+                payload={"records": templated, "backend_id": kwargs["service_id"]},
+                query=(
+                    f"service_id={kwargs['service_id']} earliest=-{settings.live_window_minutes}m latest=now "
+                    f"| sort - _time | head {settings.live_result_limit}"
+                ),
+            )
+        ]
+
+    def _query_metric(self, **kwargs: object) -> list[Observation]:
+        """Expose the same derived counter rates as detection while preserving the vendor identifier silo."""
+        service = self._resolve("dynatrace", kwargs.get("entity_id"), expected="list_entities")
+        frame = self._case["metrics"]
+        columns = [column for column in ("timestamp", "metric", "value", "unit") if column in frame.columns]
+        selected = normalize_counter_metrics(frame.loc[frame["service"] == service])
+        selected = selected.sort_values("timestamp", kind="stable").tail(settings.live_result_limit)
+        records = selected[columns].to_dict(orient="records")
+        display_service = (
+            service
+            if settings.unified_mode or self._entities.method("dynatrace", str(kwargs["entity_id"])) == "name"
+            else "unknown"
+        )
+        return [
+            _observation(
+                case_id=self._case_id,
+                kind="metric",
+                source="dynatrace",
+                service=display_service,
+                summary=f"{len(records)} metric samples",
+                payload={"backend_id": kwargs["entity_id"], "samples": records},
+                query=(
+                    f"entity={kwargs['entity_id']} timeframe={settings.live_window_minutes}m "
+                    f"limit={settings.live_result_limit}; counters=per_second"
+                ),
+            )
+        ]
+
+    def _get_user_impact(self, **kwargs: object) -> list[Observation]:
+        service = self._resolve("experience", kwargs.get("entity_id"), expected="list_entities")
+        impacts = [item for item in self._case["impact"] if item["service"] == service]
+        symptoms = [{key: value for key, value in item.items() if key != "service"} for item in impacts]
+        return [
+            _observation(
+                case_id=self._case_id,
+                kind="user_impact",
+                source="experience",
+                service=(
+                    "unknown"
+                    if not settings.unified_mode
+                    and self._entities.method("experience", str(kwargs["entity_id"])) == "opaque"
+                    else service
+                ),
+                summary=f"{len(impacts)} user-impact observations",
+                payload={"backend_id": kwargs["entity_id"], "symptoms": symptoms},
+            )
+        ]
+
+    def _search_knowledge(self, **kwargs: object) -> list[Observation]:
+        if self._knowledge_store is None:
+            raise ToolError("search_knowledge is unavailable because knowledge retrieval is disabled")
+        query = kwargs.get("query")
+        if not isinstance(query, str) or not query.strip():
+            raise ToolError("search_knowledge requires a non-empty query")
+        results = self._knowledge_store.search(query, service=kwargs.get("service"))
+        return [
+            _observation(
+                case_id=self._case_id,
+                kind="knowledge",
+                source="knowledge",
+                service=str(item.get("service") or "unknown"),
+                summary=str(item["text"]),
+                payload=model_document(item),
+                query=query,
+            )
+            for item in results
+        ]
+
+
+def build_fixture_tools(case: Mapping[str, object], *, knowledge_store: object | None = None) -> list[FixtureTool]:
+    """Bind all eight contract tools to one case for fixture, benchmark, or offline runs."""
+    return [
+        FixtureTool(name, case, knowledge_store=knowledge_store)
+        for name in (
+            "detect_anomalies",
+            "get_service_topology",
+            "list_entities",
+            "get_entity_details",
+            "search_logs",
+            "query_metric",
+            "get_user_impact",
+            "search_knowledge",
+        )
+    ]

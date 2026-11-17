@@ -1,0 +1,43 @@
+# Secrets: real keys live only in a local .env (see .env.example)
+.env
+.env.*
+!.env.example
+
+# Python and tooling caches
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.venv/
+venv/
+*.egg-info/
+
+# OS and editor files
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+~$*
+
+# Benchmark telemetry: 1.8 GB, several files exceed GitHub's 100 MB limit.
+# Download it separately (see README); the frozen manifest in data/runs verifies the file hashes.
+data/rcaeval/
+
+# Run records: offline development runs stay local until final real-account results are produced.
+# Keep only the frozen benchmark manifest (57/30 split + file hashes), which the evaluation command needs.
+# data/runs/cache/ is covered by this rule too (content-addressed cache, never evidence).
+data/runs/*
+!data/runs/20261019T153938887769Z-1bdd49a447c2.json
+
+# Presentation build tooling and scratch output, not part of the project
+.reach-easy-build/
+output/
+
+# Internal team documents (baseline, handover, gap analysis) stay local, not in the shared repo
+docs/
+
+# Internal Office/PDF documents kept out of the repo (handovers, reviewer feedback, decks)
+/*.docx
+/*.pptx
+/*.pdf

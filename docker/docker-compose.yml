@@ -1,0 +1,205 @@
+# Docker Compose >= 2.24 supports inline configs and optional env files.
+# Langfuse is connected via NIDAN_LANGFUSE_ENDPOINT to an existing self-hosted deployment.
+# Its database/cache dependencies are not added to the baseline's closed stack.
+services:
+  nidan:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    ports: ["127.0.0.1:8000:8000"]
+    env_file:
+      - path: ../.env
+        required: false
+    environment:
+      NIDAN_LLM_PROVIDER: ${NIDAN_LLM_PROVIDER:-offline}
+    volumes: ["runs:/app/data/runs"]
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    restart: unless-stopped
+  prometheus:
+    image: prom/prometheus:v2.55.1
+    volumes: ["./prometheus.yml:/etc/prometheus/prometheus.yml:ro", "prometheus:/prometheus"]
+    ports: ["127.0.0.1:9090:9090"]
+    depends_on: [nidan]
+  grafana:
+    image: grafana/grafana:11.3.0
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: ${NIDAN_GRAFANA_ADMIN_PASSWORD:?Set a local Grafana admin password}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+    ports: ["127.0.0.1:3001:3000"]
+    volumes: ["grafana:/var/lib/grafana"]
+    configs:
+      - source: grafana_datasource
+        target: /etc/grafana/provisioning/datasources/nidan.yml
+      - source: grafana_provider
+        target: /etc/grafana/provisioning/dashboards/nidan.yml
+      - source: grafana_dashboard
+        target: /var/lib/grafana/dashboards/nidan.json
+    depends_on: [prometheus]
+volumes:
+  runs:
+  prometheus:
+  grafana:
+configs:
+  grafana_datasource:
+    content: |
+      apiVersion: 1
+      datasources:
+        - name: Nidan Prometheus
+          type: prometheus
+          uid: nidan-prometheus
+          url: http://prometheus:9090
+          access: proxy
+          isDefault: true
+  grafana_provider:
+    content: |
+      apiVersion: 1
+      providers:
+        - name: Nidan
+          type: file
+          options:
+            path: /var/lib/grafana/dashboards
+  grafana_dashboard:
+    content: |
+      {
+        "uid": "nidan-overview",
+        "title": "Nidan investigation quality and cost",
+        "schemaVersion": 39,
+        "version": 1,
+        "refresh": "15s",
+        "panels": [
+          {
+            "id": 1,
+            "title": "Model cost per completed incident \u00b7 INR",
+            "type": "timeseries",
+            "datasource": {
+              "type": "prometheus",
+              "uid": "nidan-prometheus"
+            },
+            "targets": [
+              {
+                "expr": "increase(nidan_cost_inr_total[1h]) / clamp_min(sum(increase(nidan_investigation_total[1h])), 1)",
+                "legendFormat": "{{stage}} {{label}}"
+              }
+            ],
+            "gridPos": {
+              "h": 8,
+              "w": 12,
+              "x": 0,
+              "y": 0
+            },
+            "fieldConfig": {
+              "defaults": {
+                "unit": "currencyINR"
+              }
+            }
+          },
+          {
+            "id": 2,
+            "title": "Stage p95 latency",
+            "type": "timeseries",
+            "datasource": {
+              "type": "prometheus",
+              "uid": "nidan-prometheus"
+            },
+            "targets": [
+              {
+                "expr": "histogram_quantile(0.95, sum by (stage, le) (rate(nidan_stage_duration_seconds_bucket[5m])))",
+                "legendFormat": "{{stage}} {{label}}"
+              }
+            ],
+            "gridPos": {
+              "h": 8,
+              "w": 12,
+              "x": 12,
+              "y": 0
+            },
+            "fieldConfig": {
+              "defaults": {
+                "unit": "s"
+              }
+            }
+          },
+          {
+            "id": 3,
+            "title": "Abstention rate",
+            "type": "timeseries",
+            "datasource": {
+              "type": "prometheus",
+              "uid": "nidan-prometheus"
+            },
+            "targets": [
+              {
+                "expr": "sum(increase(nidan_abstention_total[1h])) / clamp_min(sum(increase(nidan_investigation_total[1h])), 1)",
+                "legendFormat": "{{stage}} {{label}}"
+              }
+            ],
+            "gridPos": {
+              "h": 8,
+              "w": 12,
+              "x": 0,
+              "y": 8
+            },
+            "fieldConfig": {
+              "defaults": {
+                "unit": "percentunit"
+              }
+            }
+          },
+          {
+            "id": 4,
+            "title": "Fixture reconciliation recall \u00b7 no live truth",
+            "type": "timeseries",
+            "datasource": {
+              "type": "prometheus",
+              "uid": "nidan-prometheus"
+            },
+            "targets": [
+              {
+                "expr": "nidan_fixture_reconciliation_recall",
+                "legendFormat": "{{stage}} {{label}}"
+              }
+            ],
+            "gridPos": {
+              "h": 8,
+              "w": 12,
+              "x": 12,
+              "y": 8
+            },
+            "fieldConfig": {
+              "defaults": {
+                "unit": "percentunit"
+              }
+            }
+          },
+          {
+            "id": 5,
+            "title": "Validator rejection reasons",
+            "type": "timeseries",
+            "datasource": {
+              "type": "prometheus",
+              "uid": "nidan-prometheus"
+            },
+            "targets": [
+              {
+                "expr": "sum by (label) (increase(nidan_validator_rejection_total[1h]))",
+                "legendFormat": "{{stage}} {{label}}"
+              }
+            ],
+            "gridPos": {
+              "h": 8,
+              "w": 12,
+              "x": 0,
+              "y": 16
+            },
+            "fieldConfig": {
+              "defaults": {
+                "unit": "short"
+              }
+            }
+          }
+        ],
+        "time": {
+          "from": "now-1h",
+          "to": "now"
+        }
+      }

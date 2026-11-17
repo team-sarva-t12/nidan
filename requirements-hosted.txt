@@ -1,0 +1,5 @@
+# Model SDKs for hosted runs only; imported exclusively by nidan/agent/llm.py.
+# Pins match docker/Dockerfile. Not needed for tests, CI or offline runs.
+-r requirements.txt
+anthropic==0.39.0
+openai==1.54.0

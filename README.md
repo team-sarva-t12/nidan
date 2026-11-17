@@ -1,0 +1,115 @@
+# Nidan
+
+Agentic root cause analysis across siloed enterprise observability tools. Capstone project, Team SARVA (T-12).
+
+Incidents get investigated across vendor tools that share no schema and no entity identifiers: Splunk logs, Dynatrace
+APM, Prometheus metrics, a user-experience tool. Nidan's agent reasons over observations it gathers through read-only
+tools, one vendor namespace per tool. It reconciles identifiers across vendors from evidence. Deterministic code
+checks detection, citations, identity links and proposed remediations.
+
+> **Design thesis:** the model reads and reasons; deterministic code verifies anything where being wrong is expensive.
+
+Development follows the team's Implementation Baseline (v1.0): fixed module layout, frozen domain contracts, an
+approved dependency stack, and deterministic verification.
+
+## Status
+
+- The system runs end to end **offline**: on generated fixtures and on the RCAEval benchmark, using the deterministic
+  rule-based provider. No API key or network is needed.
+- Hosted-model runs, live vendor (MCP) integration, Docker deployment and remote CI have **not** been accepted yet.
+
+## Quick start
+
+Requires **Python 3.11**.
+
+```bash
+python -m venv .venv
+source .venv/bin/activate          # Windows: .venv\Scripts\activate
+python -m pip install -r requirements.txt
+
+python -m pytest -q tests          # 241 tests, no keys/network/downloads
+python -m ruff check nidan tests scripts/check_gate.py
+```
+
+For hosted-model runs, install `requirements-hosted.txt` as well. Then copy `.env.example` to `.env` and fill in pinned
+model versions, pricing and keys. **Never commit `.env`.**
+
+## Running evaluations
+
+All configuration comes from `NIDAN_*` environment variables (see `.env.example`). Code never reads `os.environ`
+directly.
+
+```bash
+# One offline arm over the 12 fixture cases (written to data/runs/)
+NIDAN_LLM_PROVIDER=offline NIDAN_JUDGE_SAMPLE_RATE=0 NIDAN_CACHE_ENABLED=false \
+  python -m nidan.eval.runner --name local
+
+# The full one-variable-per-arm fixture matrix
+NIDAN_LLM_PROVIDER=offline NIDAN_JUDGE_SAMPLE_RATE=0 bash scripts/run_ablations.sh
+
+# Compare two runs (warns when more than one setting differs)
+python -m nidan.eval.compare data/runs/<a>.json data/runs/<b>.json
+
+# CI regression gate against the committed reference
+python scripts/check_gate.py data/runs/<run>.json --baseline data/baseline.json
+```
+
+## Benchmark data (RCAEval)
+
+The RCAEval telemetry (about 1.8 GB) is **not stored in git**: several files exceed GitHub's 100 MB limit.
+
+1. Download the RE1, RE2 and RE3 datasets from the RCAEval benchmark project (github.com/phamquiluan/RCAEval).
+2. Place them under `data/rcaeval/`, keeping the original file names. For example:
+   `data/rcaeval/RE1-OB/adservice_cpu/1/data.csv` and `data/rcaeval/RE2-OB/checkoutservice_cpu/1/{metrics,logs,traces}.csv`.
+3. Run the frozen 30-case evaluation matrix. The manifest checks every file's SHA-256 before anything runs:
+
+```bash
+NIDAN_LLM_PROVIDER=offline NIDAN_DATA_SOURCE=rcaeval NIDAN_JUDGE_SAMPLE_RATE=0 NIDAN_CACHE_ENABLED=false \
+NIDAN_BENCHMARK_PARTITION=evaluation \
+  python -m nidan.eval.runner --name evaluation --matrix \
+  --manifest data/runs/20261019T153938887769Z-1bdd49a447c2.json --case-directory data/rcaeval
+```
+
+Use `NIDAN_BENCHMARK_PARTITION=development` for tuning. Never tune on the evaluation partition.
+
+## Trace viewer
+
+```bash
+NIDAN_LLM_PROVIDER=offline python -m uvicorn nidan.api.main:app --host 127.0.0.1 --port 8000 --workers 1
+```
+
+Open <http://127.0.0.1:8000/>. The endpoints are `/health`, `/cases`, `POST /investigate`, `POST /investigate/live`,
+`POST /alert` and `/metrics`. `docker/docker-compose.yml` runs the API with Prometheus and Grafana.
+
+## Repository layout
+
+```text
+nidan/
+  config/settings.py   settings and ablation_fingerprint()
+  models.py            shared domain types (frozen contract)
+  access/              tool registry, vendor identifiers, fixture and MCP-backed tools
+  signal/              change-point detection, log templating
+  knowledge/store.py   hybrid retrieval, corpus, decoys
+  agent/               LangGraph state machine, reasoning nodes, providers (llm.py), offline reasoner
+  verify/validators.py grounding, entity consistency, remediation checks
+  eval/                scoring, runner, cache, judge, compare
+  data/                fixture generator, RCAEval loader
+  api/                 FastAPI + SSE, alerts, static trace viewer
+tests/                 pytest suite (no keys, no network)
+scripts/               check_gate.py, run_ablations.sh
+docker/                Dockerfile, docker-compose.yml, prometheus.yml
+data/baseline.json     committed CI reference
+data/runs/             committed run records (the evidence behind reported numbers)
+```
+
+## Contributing
+
+- Branch per change (e.g. `role1/mcp-splunk-client`). Never commit to `main`. Keep PRs small, with one reviewer.
+- A PR states what changed, which research question it serves, what you tested, and before/after metrics.
+- No new dependency, file, public signature or result-affecting setting without team agreement. If a setting affects
+  results, it goes into `ablation_fingerprint()`, `.env.example` and a cache-identity test.
+- Never regenerate `data/baseline.json` to make CI green; that needs a stated reason in the PR.
+
+## Licence
+
+All rights reserved. See [LICENSE](LICENSE).

@@ -1,0 +1,2045 @@
+{
+  "cases": [
+    {
+      "case_id": "RE1-OB_adservice_cpu_1",
+      "dataset": "RE1-OB",
+      "directory": "RE1-OB/adservice_cpu/1",
+      "fault_type": "cpu",
+      "files": [
+        {
+          "bytes": 2669597,
+          "name": "data.csv",
+          "sha256": "42e972d3691a20a4db8b0864b50e88212dd24690252c6b29fdecb343e6e6d387"
+        },
+        {
+          "bytes": 10,
+          "name": "inject_time.txt",
+          "sha256": "392017698b9b1df43c5b9a5e96dfb9c19676348d67d2ee6a4ad2061abe729112"
+        }
+      ],
+      "group": "RE1-OB/adservice/cpu",
+      "partition": "development",
+      "previously_exposed_group": false,
+      "root_service": "adservice"
+    },
+    {
+      "case_id": "RE1-OB_adservice_delay_1",
+      "dataset": "RE1-OB",
+      "directory": "RE1-OB/adservice_delay/1",
+      "fault_type": "delay",
+      "files": [
+        {
+          "bytes": 555820,
+          "name": "data.csv",
+          "sha256": "1e7684d5b1e2c3bb5fda47ad2e16389cdab1a6f91cd1c3e4f33aba4527fed5da"
+        },
+        {
+          "bytes": 10,
+          "name": "inject_time.txt",
+          "sha256": "ad166a1b84a89404204f1f044c04a6a958dcd80bb108dd0735f67e8778fedc50"
+        }
+      ],
+      "group": "RE1-OB/adservice/delay",
+      "partition": "development",
+      "previously_exposed_group": false,
+      "root_service": "adservice"
+    },
+    {
+      "case_id": "RE1-OB_adservice_disk_1",
+      "dataset": "RE1-OB",
+      "directory": "RE1-OB/adservice_disk/1",
+      "fault_type": "disk",
+      "files": [
+        {
+          "bytes": 573786,
+          "name": "data.csv",
+          "sha256": "d9b742f8d4fd89d6e4618e0ad8908a6bc4cd8d938bceba73bbcd8ec374459f17"
+        },
+        {
+          "bytes": 10,
+          "name": "inject_time.txt",
+          "sha256": "7611f2ad5546140fa48359848efc3d9f79a88ebddb51cb61d116ec78a8f9fd0c"
+        }
+      ],
+      "group": "RE1-OB/adservice/disk",
+      "partition": "development",
+      "previously_exposed_group": false,
+      "root_service": "adservice"
+    },
+    {
+      "case_id": "RE1-OB_adservice_loss_1",
+      "dataset": "RE1-OB",
+      "directory": "RE1-OB/adservice_loss/1",
+      "fault_type": "loss",
+      "files": [
+        {
+          "bytes": 560156,
+          "name": "data.csv",
+          "sha256": "33bde48bc79079effbf0e64866849ed40e1cfa256694a092335436870b3b8a4e"
+        },
+        {
+          "bytes": 10,
+          "name": "inject_time.txt",
+          "sha256": "5f77840edbf18cad8bd56d15857390c4083fb5edf701254177046e87ea3b07e7"
+        }
+      ],
+      "group": "RE1-OB/adservice/loss",
+      "partition": "evaluation",
+      "previously_exposed_group": false,
+      "root_service": "adservice"
+    },
+    {
+      "case_id": "RE1-OB_adservice_mem_1",
+      "dataset": "RE1-OB",
+      "directory": "RE1-OB/adservice_mem/1",
+      "fault_type": "mem",
+      "files": [
+        {
+          "bytes": 2659193,
+          "name": "data.csv",
+          "sha256": "88ab90db9c7b5166d07920024681b26c31e76e6595ad2c2a764d75f3e23c5c4b"
+        },
+        {
+          "bytes": 10,
+          "name": "inject_time.txt",
+          "sha256": "8fcb5305266f1cedaac5e77de60af13fae7f3129b16b14b172c5b76b4ba6b656"
+        }
+      ],
+      "group": "RE1-OB/adservice/mem",
+      "partition": "development",
+      "previously_exposed_group": false,
+      "root_service": "adservice"
+    },
+    {
+      "case_id": "RE1-OB_cartservice_cpu_1",
+      "dataset": "RE1-OB",
+      "directory": "RE1-OB/cartservice_cpu/1",
+      "fault_type": "cpu",
+      "files": [
+        {
+          "bytes": 2645583,
+          "name": "data.csv",
+          "sha256": "b2e396b8e100534f9b7aaa2ad4f67596b33e205938e14a3d9d38529118f89475"
+        },
+        {
+          "bytes": 10,
+          "name": "inject_time.txt",
+          "sha256": "72b74f590a5fdeb7f0df289b7afaa56a73108248600c824ac3e8ba99b13f5a6c"
+        }
+      ],
+      "group": "RE1-OB/cartservice/cpu",
+      "partition": "development",
+      "previously_exposed_group": false,
+      "root_service": "cartservice"
+    },
+    {
+      "case_id": "RE1-OB_cartservice_delay_1",
+      "dataset": "RE1-OB",
+      "directory": "RE1-OB/cartservice_delay/1",
+      "fault_type": "delay",
+      "files": [
+        {
+          "bytes": 576064,
+          "name": "data.csv",
+          "sha256": "ba24fe943b05348bcb0fe82fb6c9f332d3ab1572294f55accab4af3405437a4a"
+        },
+        {
+          "bytes": 10,
+          "name": "inject_time.txt",
+          "sha256": "e91afb93ad52f2c685d3dae217fd92aa56a035f3a17f43510bfcc40248c72e6f"
+        }
+      ],
+      "group": "RE1-OB/cartservice/delay",
+      "partition": "development",
+      "previously_exposed_group": false,
+      "root_service": "cartservice"
+    },
+    {
+      "case_id": "RE1-OB_cartservice_disk_1",
+      "dataset": "RE1-OB",
+      "directory": "RE1-OB/cartservice_disk/1",
+      "fault_type": "disk",
+      "files": [
+        {
+          "bytes": 572774,
+          "name": "data.csv",
+          "sha256": "4b709d499b263e0588b44bd0b9189771a8fabc28431afd201588b1e2c43de63b"
+        },
+        {
+          "bytes": 10,
+          "name": "inject_time.txt",
+          "sha256": "14d275f5816b6e94edc0b615941d78d49834eb3dfdedbf47f234a6ccb353e1f9"
+        }
+      ],
+      "group": "RE1-OB/cartservice/disk",
+      "partition": "development",
+      "previously_exposed_group": false,
+      "root_service": "cartservice"
+    },
+    {
+      "case_id": "RE1-OB_cartservice_loss_1",
+      "dataset": "RE1-OB",
+      "directory": "RE1-OB/cartservice_loss/1",
+      "fault_type": "loss",
+      "files": [
+        {
+          "bytes": 576057,
+          "name": "data.csv",
+          "sha256": "d3c8a8e2692af5e45be1bfa322740caecd9ed9cc08cc0629abccd76ae73464aa"
+        },
+        {
+          "bytes": 10,
+          "name": "inject_time.txt",
+          "sha256": "18ab5493f5c5684338bbe734e55fb0c9038e75df5c59a07d3c17611daca59fe5"
+        }
+      ],
+      "group": "RE1-OB/cartservice/loss",
+      "partition": "development",
+      "previously_exposed_group": false,
+      "root_service": "cartservice"
+    },
+    {
+      "case_id": "RE1-OB_cartservice_mem_1",
+      "dataset": "RE1-OB",
+      "directory": "RE1-OB/cartservice_mem/1",
+      "fault_type": "mem",
+      "files": [
+        {
+          "bytes": 2657342,
+          "name": "data.csv",
+          "sha256": "de4eda2c6cc21444cd820c6a08c159a435a5183c05c4cac1bed168875f40afc5"
+        },
+        {
+          "bytes": 10,
+          "name": "inject_time.txt",
+          "sha256": "2b7dfa4193e63e2a5abe88cc7435c0d0591ebbf703c9e1e7c7c77beefc7ca8e3"
+        }
+      ],
+      "group": "RE1-OB/cartservice/mem",
+      "partition": "evaluation",
+      "previously_exposed_group": false,
+      "root_service": "cartservice"
+    },
+    {
+      "case_id": "RE1-OB_checkoutservice_cpu_1",
+      "dataset": "RE1-OB",
+      "directory": "RE1-OB/checkoutservice_cpu/1",
+      "fault_type": "cpu",
+      "files": [
+        {
+          "bytes": 2650842,
+          "name": "data.csv",
+          "sha256": "baa42073185c464d9e7d2d979de4af9c8ded8a85078cb21f22cd8a86d4551699"
+        },
+        {
+          "bytes": 10,
+          "name": "inject_time.txt",
+          "sha256": "5d562cc312d14c858401638bf38ddc3ad35e2f2f873e3e0357fd28030c842f8a"
+        }
+      ],
+      "group": "RE1-OB/checkoutservice/cpu",
+      "partition": "development",
+      "previously_exposed_group": false,
+      "root_service": "checkoutservice"
+    },
+    {
+      "case_id": "RE1-OB_checkoutservice_delay_1",
+      "dataset": "RE1-OB",
+      "directory": "RE1-OB/checkoutservice_delay/1",
+      "fault_type": "delay",
+      "files": [
+        {
+          "bytes": 574038,
+          "name": "data.csv",
+          "sha256": "733a6540474d0ac55a61edb261f1e539b945e061946626ed79b19d493793f0bb"
+        },
+        {
+          "bytes": 10,
+          "name": "inject_time.txt",
+          "sha256": "45c96e8b34292cef23442920aa0f4e67ed53384eb0e47c62e03b87f6ea7e5b77"
+        }
+      ],
+      "group": "RE1-OB/checkoutservice/delay",
+      "partition": "evaluation",
+      "previously_exposed_group": false,
+      "root_service": "checkoutservice"
+    },
+    {
+      "case_id": "RE1-OB_checkoutservice_disk_1",
+      "dataset": "RE1-OB",
+      "directory": "RE1-OB/checkoutservice_disk/1",
+      "fault_type": "disk",
+      "files": [
+        {
+          "bytes": 573877,
+          "name": "data.csv",
+          "sha256": "072e646eae5fbc53d68072a60e54fcf5d879665cc17ba74f0b37f21d080eaf6d"
+        },
+        {
+          "bytes": 10,
+          "name": "inject_time.txt",
+          "sha256": "e36a1281ac4db480b4166a7677fac870a8bcbaa69cb51b908acce949bd4cf81b"
+        }
+      ],
+      "group": "RE1-OB/checkoutservice/disk",
+      "partition": "evaluation",
+      "previously_exposed_group": false,
+      "root_service": "checkoutservice"
+    },
+    {
+      "case_id": "RE1-OB_checkoutservice_loss_1",
+      "dataset": "RE1-OB",
+      "directory": "RE1-OB/checkoutservice_loss/1",
+      "fault_type": "loss",
+      "files": [
+        {
+          "bytes": 560617,
+          "name": "data.csv",
+          "sha256": "b4b8ad43fb409756ab9cfd144017009da04ff8154e14bd93c71ea44107027165"
+        },
+        {
+          "bytes": 10,
+          "name": "inject_time.txt",
+          "sha256": "1c8e3882d9d45e0d78a84bccd7e4931d0c9f351f834051411609828564bca1d3"
+        }
+      ],
+      "group": "RE1-OB/checkoutservice/loss",
+      "partition": "development",
+      "previously_exposed_group": false,
+      "root_service": "checkoutservice"
+    },
+    {
+      "case_id": "RE1-OB_checkoutservice_mem_1",
+      "dataset": "RE1-OB",
+      "directory": "RE1-OB/checkoutservice_mem/1",
+      "fault_type": "mem",
+      "files": [
+        {
+          "bytes": 2656160,
+          "name": "data.csv",
+          "sha256": "e6260e718fbd0393fec3182dbcdafac10125b4d919062c54b837990773ad203d"
+        },
+        {
+          "bytes": 10,
+          "name": "inject_time.txt",
+          "sha256": "8f37f52ce6a97b86341b38905a8cf92b2b4e9c11c80ca3e44fda1042c6a29729"
+        }
+      ],
+      "group": "RE1-OB/checkoutservice/mem",
+      "partition": "development",
+      "previously_exposed_group": false,
+      "root_service": "checkoutservice"
+    },
+    {
+      "case_id": "RE1-OB_currencyservice_cpu_1",
+      "dataset": "RE1-OB",
+      "directory": "RE1-OB/currencyservice_cpu/1",
+      "fault_type": "cpu",
+      "files": [
+        {
+          "bytes": 2681276,
+          "name": "data.csv",
+          "sha256": "edc33671e7286e5cbad4bb99d9179a76abe4c4098d1d4b97663dbe5251c6bc57"
+        },
+        {
+          "bytes": 10,
+          "name": "inject_time.txt",
+          "sha256": "d2a0c0ecc8d8959dc9440e2acf891ca1507da20763eb1741292d3aa01e330bc5"
+        }
+      ],
+      "group": "RE1-OB/currencyservice/cpu",
+      "partition": "development",
+      "previously_exposed_group": false,
+      "root_service": "currencyservice"
+    },
+    {
+      "case_id": "RE1-OB_currencyservice_delay_1",
+      "dataset": "RE1-OB",
+      "directory": "RE1-OB/currencyservice_delay/1",
+      "fault_type": "delay",
+      "files": [
+        {
+          "bytes": 564856,
+          "name": "data.csv",
+          "sha256": "2e6be99e3c21d8943e1ab7656433016d0fe7e915f26d3d14e036ad8ebd8876c6"
+        },
+        {
+          "bytes": 10,
+          "name": "inject_time.txt",
+          "sha256": "c358c0b5687a7e28205ffc9605a875520611bee194383b8da42299006ce88dd4"
+        }
+      ],
+      "group": "RE1-OB/currencyservice/delay",
+      "partition": "evaluation",
+      "previously_exposed_group": false,
+      "root_service": "currencyservice"
+    },
+    {
+      "case_id": "RE1-OB_currencyservice_disk_1",
+      "dataset": "RE1-OB",
+      "directory": "RE1-OB/currencyservice_disk/1",
+      "fault_type": "disk",
+      "files": [
+        {
+          "bytes": 572958,
+          "name": "data.csv",
+          "sha256": "5bef83789d50b31760330f8b6e311e96925e5afbdca370b1b0b5956511557b95"
+        },
+        {
+          "bytes": 10,
+          "name": "inject_time.txt",
+          "sha256": "0466401755aec71a9f0dc7108d58f0508a51ee40ee2f36a23a99120b181d0899"
+        }
+      ],
+      "group": "RE1-OB/currencyservice/disk",
+      "partition": "development",
+      "previously_exposed_group": false,
+      "root_service": "currencyservice"
+    },
+    {
+      "case_id": "RE1-OB_currencyservice_loss_1",
+      "dataset": "RE1-OB",
+      "directory": "RE1-OB/currencyservice_loss/1",
+      "fault_type": "loss",
+      "files": [
+        {
+          "bytes": 577212,
+          "name": "data.csv",
+          "sha256": "0f0696adf49e74c659a40f957a2907d3dc5802e2b3109d8a8ced4acb73ce9a50"
+        },
+        {
+          "bytes": 10,
+          "name": "inject_time.txt",
+          "sha256": "88b1d438326be4ecc41493b7f4b179f5c6a8b144280bf68e6bfd96dc1d8c3491"
+        }
+      ],
+      "group": "RE1-OB/currencyservice/loss",
+      "partition": "development",
+      "previously_exposed_group": false,
+      "root_service": "currencyservice"
+    },
+    {
+      "case_id": "RE1-OB_currencyservice_mem_1",
+      "dataset": "RE1-OB",
+      "directory": "RE1-OB/currencyservice_mem/1",
+      "fault_type": "mem",
+      "files": [
+        {
+          "bytes": 2704309,
+          "name": "data.csv",
+          "sha256": "8c73f8261a5a271a8b5fe9a7c7aae0e45cca9650ed76131e9d98fb43ac729400"
+        },
+        {
+          "bytes": 10,
+          "name": "inject_time.txt",
+          "sha256": "83e835b4d39d0e666c79335520a3c23a543685a1b26b42d7a5ccdd6ebfedc259"
+        }
+      ],
+      "group": "RE1-OB/currencyservice/mem",
+      "partition": "evaluation",
+      "previously_exposed_group": false,
+      "root_service": "currencyservice"
+    },
+    {
+      "case_id": "RE1-OB_productcatalogservice_cpu_1",
+      "dataset": "RE1-OB",
+      "directory": "RE1-OB/productcatalogservice_cpu/1",
+      "fault_type": "cpu",
+      "files": [
+        {
+          "bytes": 2677757,
+          "name": "data.csv",
+          "sha256": "0ec89eb2d7f66459e3dd1d41d1a810905ca2da12b51641ae09e0685597cceae6"
+        },
+        {
+          "bytes": 10,
+          "name": "inject_time.txt",
+          "sha256": "7d6322b6de321ced64d5af25f12084ecb96d90a28e59620247158f51b3a72618"
+        }
+      ],
+      "group": "RE1-OB/productcatalogservice/cpu",
+      "partition": "development",
+      "previously_exposed_group": false,
+      "root_service": "productcatalogservice"
+    },
+    {
+      "case_id": "RE1-OB_productcatalogservice_delay_1",
+      "dataset": "RE1-OB",
+      "directory": "RE1-OB/productcatalogservice_delay/1",
+      "fault_type": "delay",
+      "files": [
+        {
+          "bytes": 568268,
+          "name": "data.csv",
+          "sha256": "a774197d7f8cefc2a2c7a055a647a3cf5635def928c51f112ac0570e763f3556"
+        },
+        {
+          "bytes": 10,
+          "name": "inject_time.txt",
+          "sha256": "2bf32047f98d9e98f74b21eb576eb86e4df650a54aa34cbb0ecc77f06ddc9581"
+        }
+      ],
+      "group": "RE1-OB/productcatalogservice/delay",
+      "partition": "development",
+      "previously_exposed_group": false,
+      "root_service": "productcatalogservice"
+    },
+    {
+      "case_id": "RE1-OB_productcatalogservice_disk_1",
+      "dataset": "RE1-OB",
+      "directory": "RE1-OB/productcatalogservice_disk/1",
+      "fault_type": "disk",
+      "files": [
+        {
+          "bytes": 573740,
+          "name": "data.csv",
+          "sha256": "80add2cae35a7a9f5f431fc3da85a48c752a54be2dcb0bc805c00ccaa2315519"
+        },
+        {
+          "bytes": 10,
+          "name": "inject_time.txt",
+          "sha256": "b56adac97771aa38e0a1b097ea4b104155c55b47a9c61799cc38fd6eff66b64d"
+        }
+      ],
+      "group": "RE1-OB/productcatalogservice/disk",
+      "partition": "development",
+      "previously_exposed_group": false,
+      "root_service": "productcatalogservice"
+    },
+    {
+      "case_id": "RE1-OB_productcatalogservice_loss_1",
+      "dataset": "RE1-OB",
+      "directory": "RE1-OB/productcatalogservice_loss/1",
+      "fault_type": "loss",
+      "files": [
+        {
+          "bytes": 579706,
+          "name": "data.csv",
+          "sha256": "a0543bf962020e9e3acda5b726f06681fdedf2b9baa1b8d6e40680ff4a6102ec"
+        },
+        {
+          "bytes": 10,
+          "name": "inject_time.txt",
+          "sha256": "43d58fdd8783811d57b9f17137d58b50f3f2f85fc7cd03f10ced9366951f51c6"
+        }
+      ],
+      "group": "RE1-OB/productcatalogservice/loss",
+      "partition": "development",
+      "previously_exposed_group": false,
+      "root_service": "productcatalogservice"
+    },
+    {
+      "case_id": "RE1-OB_productcatalogservice_mem_1",
+      "dataset": "RE1-OB",
+      "directory": "RE1-OB/productcatalogservice_mem/1",
+      "fault_type": "mem",
+      "files": [
+        {
+          "bytes": 2674275,
+          "name": "data.csv",
+          "sha256": "2a70573b6eae8bc43183b3e3d58cb36a34b25a791796430d60293e6b3bb9b37e"
+        },
+        {
+          "bytes": 10,
+          "name": "inject_time.txt",
+          "sha256": "c8302837704e4d94ebe70e631fda12736f304925dbaa8b47014801db4dcda773"
+        }
+      ],
+      "group": "RE1-OB/productcatalogservice/mem",
+      "partition": "development",
+      "previously_exposed_group": false,
+      "root_service": "productcatalogservice"
+    },
+    {
+      "case_id": "RE1-SS_carts_cpu_1",
+      "dataset": "RE1-SS",
+      "directory": "RE1-SS/carts_cpu/1",
+      "fault_type": "cpu",
+      "files": [
+        {
+          "bytes": 3538735,
+          "name": "data.csv",
+          "sha256": "d0cbbff15dfe13dbd7ee59d8845ba7b7e85df42b06175a5999ceaf7370b6426c"
+        },
+        {
+          "bytes": 10,
+          "name": "inject_time.txt",
+          "sha256": "17ccf59139191dfc9b176f126d223dc8488bf44eaeb9d9a8f81ec060ff62a798"
+        }
+      ],
+      "group": "RE1-SS/carts/cpu",
+      "partition": "development",
+      "previously_exposed_group": false,
+      "root_service": "carts"
+    },
+    {
+      "case_id": "RE1-SS_carts_delay_1",
+      "dataset": "RE1-SS",
+      "directory": "RE1-SS/carts_delay/1",
+      "fault_type": "delay",
+      "files": [
+        {
+          "bytes": 3556647,
+          "name": "data.csv",
+          "sha256": "916c7dd0d14de8370f8ed5f93016cd2d2f860eaadbdaa85b536a5aed47ee6e85"
+        },
+        {
+          "bytes": 10,
+          "name": "inject_time.txt",
+          "sha256": "6ce64df7677dc54d64eb1769ab20ba540b0efdd6ecdded249b2934c620cc1bd3"
+        }
+      ],
+      "group": "RE1-SS/carts/delay",
+      "partition": "evaluation",
+      "previously_exposed_group": false,
+      "root_service": "carts"
+    },
+    {
+      "case_id": "RE1-SS_carts_disk_1",
+      "dataset": "RE1-SS",
+      "directory": "RE1-SS/carts_disk/1",
+      "fault_type": "disk",
+      "files": [
+        {
+          "bytes": 3383247,
+          "name": "data.csv",
+          "sha256": "46b55bdcb3ce606888e7db5536bf4d7770a8bc5484a1eee62bac2b63b807291f"
+        },
+        {
+          "bytes": 10,
+          "name": "inject_time.txt",
+          "sha256": "0e95ed4bfb67f1c1020fb74e83c5204aa0d83e4f697a08ff981fb578565f9e77"
+        }
+      ],
+      "group": "RE1-SS/carts/disk",
+      "partition": "evaluation",
+      "previously_exposed_group": false,
+      "root_service": "carts"
+    },
+    {
+      "case_id": "RE1-SS_carts_loss_1",
+      "dataset": "RE1-SS",
+      "directory": "RE1-SS/carts_loss/1",
+      "fault_type": "loss",
+      "files": [
+        {
+          "bytes": 3559504,
+          "name": "data.csv",
+          "sha256": "df72e8d862faff4b82381959aebd03c03f3737dc6849b78c3513011c1b7af458"
+        },
+        {
+          "bytes": 10,
+          "name": "inject_time.txt",
+          "sha256": "c43b3eee40c9cbda2eea07c616a6ef6f1c2de28afda2bdd17491a59c5db3402e"
+        }
+      ],
+      "group": "RE1-SS/carts/loss",
+      "partition": "evaluation",
+      "previously_exposed_group": false,
+      "root_service": "carts"
+    },
+    {
+      "case_id": "RE1-SS_carts_mem_1",
+      "dataset": "RE1-SS",
+      "directory": "RE1-SS/carts_mem/1",
+      "fault_type": "mem",
+      "files": [
+        {
+          "bytes": 3540569,
+          "name": "data.csv",
+          "sha256": "8fcbb83fb01f2a48c058830aaf29b6d323c727784a0333b829397365c09ea657"
+        },
+        {
+          "bytes": 10,
+          "name": "inject_time.txt",
+          "sha256": "a76563a575ae446ff4d7316c328378c7a3528228bd9eae2fb2f68db2b30b51ce"
+        }
+      ],
+      "group": "RE1-SS/carts/mem",
+      "partition": "development",
+      "previously_exposed_group": false,
+      "root_service": "carts"
+    },
+    {
+      "case_id": "RE1-SS_catalogue_cpu_1",
+      "dataset": "RE1-SS",
+      "directory": "RE1-SS/catalogue_cpu/1",
+      "fault_type": "cpu",
+      "files": [
+        {
+          "bytes": 3546726,
+          "name": "data.csv",
+          "sha256": "885ccb09a4e3d57031c5caa179bfff4963350cdb26b40644694687b382f46484"
+        },
+        {
+          "bytes": 10,
+          "name": "inject_time.txt",
+          "sha256": "1289e2d34ee0643d9644c1012da99fd3ab020432183588168a66f053b77da5fd"
+        }
+      ],
+      "group": "RE1-SS/catalogue/cpu",
+      "partition": "evaluation",
+      "previously_exposed_group": false,
+      "root_service": "catalogue"
+    },
+    {
+      "case_id": "RE1-SS_catalogue_delay_1",
+      "dataset": "RE1-SS",
+      "directory": "RE1-SS/catalogue_delay/1",
+      "fault_type": "delay",
+      "files": [
+        {
+          "bytes": 3528998,
+          "name": "data.csv",
+          "sha256": "2adc9fc1e66725d02b94fad4ad73c48efe47fa1e84de67149e03f52049fce521"
+        },
+        {
+          "bytes": 10,
+          "name": "inject_time.txt",
+          "sha256": "f48e18e339860d2a44ef91cff8413946fe0bc34f1b4958effc3e898e799f7aed"
+        }
+      ],
+      "group": "RE1-SS/catalogue/delay",
+      "partition": "development",
+      "previously_exposed_group": false,
+      "root_service": "catalogue"
+    },
+    {
+      "case_id": "RE1-SS_catalogue_disk_1",
+      "dataset": "RE1-SS",
+      "directory": "RE1-SS/catalogue_disk/1",
+      "fault_type": "disk",
+      "files": [
+        {
+          "bytes": 3380206,
+          "name": "data.csv",
+          "sha256": "4b20d3ce7a18609bfd614b2c93048f341a22573ae7fb61afeeea286e4b9ede3c"
+        },
+        {
+          "bytes": 10,
+          "name": "inject_time.txt",
+          "sha256": "08f84433f6d57b1b54f5535dbc8fb57f6311a39e7184eb285209f5038120f760"
+        }
+      ],
+      "group": "RE1-SS/catalogue/disk",
+      "partition": "evaluation",
+      "previously_exposed_group": false,
+      "root_service": "catalogue"
+    },
+    {
+      "case_id": "RE1-SS_catalogue_loss_1",
+      "dataset": "RE1-SS",
+      "directory": "RE1-SS/catalogue_loss/1",
+      "fault_type": "loss",
+      "files": [
+        {
+          "bytes": 3546912,
+          "name": "data.csv",
+          "sha256": "baa3c08fc67d45627b7bec5b85b2f3b577833469bfcbf77427c0ff5795dc0f37"
+        },
+        {
+          "bytes": 10,
+          "name": "inject_time.txt",
+          "sha256": "94f99bca03500e73cc4cfc5d46d1a7d0f00407fb026eb553f267ffd4802fff33"
+        }
+      ],
+      "group": "RE1-SS/catalogue/loss",
+      "partition": "development",
+      "previously_exposed_group": false,
+      "root_service": "catalogue"
+    },
+    {
+      "case_id": "RE1-SS_catalogue_mem_1",
+      "dataset": "RE1-SS",
+      "directory": "RE1-SS/catalogue_mem/1",
+      "fault_type": "mem",
+      "files": [
+        {
+          "bytes": 3530216,
+          "name": "data.csv",
+          "sha256": "4d5847cf5631832ba435874411f27b029c40652bd91993497ec3a832236c1acd"
+        },
+        {
+          "bytes": 10,
+          "name": "inject_time.txt",
+          "sha256": "15dc76e72cf17481e8cf95e418969e4a341571ede1cecc95a54bca5d1a8e4c32"
+        }
+      ],
+      "group": "RE1-SS/catalogue/mem",
+      "partition": "development",
+      "previously_exposed_group": false,
+      "root_service": "catalogue"
+    },
+    {
+      "case_id": "RE1-SS_orders_cpu_1",
+      "dataset": "RE1-SS",
+      "directory": "RE1-SS/orders_cpu/1",
+      "fault_type": "cpu",
+      "files": [
+        {
+          "bytes": 3539298,
+          "name": "data.csv",
+          "sha256": "7b4af408ae6ef82bed477aa1eda57f0eb3a11486f240d27f4e71f2918f513ca5"
+        },
+        {
+          "bytes": 10,
+          "name": "inject_time.txt",
+          "sha256": "00142ced4973e35a92627ed5ec39a0a8e48cb9e6756edbf875b400ea29da830b"
+        }
+      ],
+      "group": "RE1-SS/orders/cpu",
+      "partition": "development",
+      "previously_exposed_group": false,
+      "root_service": "orders"
+    },
+    {
+      "case_id": "RE1-SS_orders_delay_1",
+      "dataset": "RE1-SS",
+      "directory": "RE1-SS/orders_delay/1",
+      "fault_type": "delay",
+      "files": [
+        {
+          "bytes": 3503831,
+          "name": "data.csv",
+          "sha256": "41f307f41665a2caf4693b57e909f7795f8a34c282e9358065c72e056aac352c"
+        },
+        {
+          "bytes": 10,
+          "name": "inject_time.txt",
+          "sha256": "67ddfef782632e130bb3958ebcfc7f62c367f070ef70eaded7001af94322eb75"
+        }
+      ],
+      "group": "RE1-SS/orders/delay",
+      "partition": "evaluation",
+      "previously_exposed_group": false,
+      "root_service": "orders"
+    },
+    {
+      "case_id": "RE1-SS_orders_disk_1",
+      "dataset": "RE1-SS",
+      "directory": "RE1-SS/orders_disk/1",
+      "fault_type": "disk",
+      "files": [
+        {
+          "bytes": 3386408,
+          "name": "data.csv",
+          "sha256": "a1feaefed33aee5f7135a4cc93124e0a8dae4d706b83d7fa0a23e1b45ca43b7c"
+        },
+        {
+          "bytes": 10,
+          "name": "inject_time.txt",
+          "sha256": "bf3416682a6ab1dc83a1a522b31131c921675e3d47dbaa457664f2188f80bb18"
+        }
+      ],
+      "group": "RE1-SS/orders/disk",
+      "partition": "development",
+      "previously_exposed_group": false,
+      "root_service": "orders"
+    },
+    {
+      "case_id": "RE1-SS_orders_loss_1",
+      "dataset": "RE1-SS",
+      "directory": "RE1-SS/orders_loss/1",
+      "fault_type": "loss",
+      "files": [
+        {
+          "bytes": 3556445,
+          "name": "data.csv",
+          "sha256": "4a4ebdb324c4121dfd523f2d564658ee20fb43456d6e18d7a1997684e6f08785"
+        },
+        {
+          "bytes": 10,
+          "name": "inject_time.txt",
+          "sha256": "b77091bb6c9de8c3bbfbc4bff1c2e7290ff7cebaf6d4a9350647eba6ed6cd5d2"
+        }
+      ],
+      "group": "RE1-SS/orders/loss",
+      "partition": "development",
+      "previously_exposed_group": false,
+      "root_service": "orders"
+    },
+    {
+      "case_id": "RE1-SS_orders_mem_1",
+      "dataset": "RE1-SS",
+      "directory": "RE1-SS/orders_mem/1",
+      "fault_type": "mem",
+      "files": [
+        {
+          "bytes": 3532362,
+          "name": "data.csv",
+          "sha256": "49478de55408905517e20ed58c62ba8ba92ef5994b81d2450405ba5641051a85"
+        },
+        {
+          "bytes": 10,
+          "name": "inject_time.txt",
+          "sha256": "76ef67bff35a42c59970ec2e2a6c5ab88b46cc4452bd929be5416b75ba3cf7eb"
+        }
+      ],
+      "group": "RE1-SS/orders/mem",
+      "partition": "evaluation",
+      "previously_exposed_group": false,
+      "root_service": "orders"
+    },
+    {
+      "case_id": "RE1-SS_payment_cpu_1",
+      "dataset": "RE1-SS",
+      "directory": "RE1-SS/payment_cpu/1",
+      "fault_type": "cpu",
+      "files": [
+        {
+          "bytes": 3541576,
+          "name": "data.csv",
+          "sha256": "7f37499983ad468b2ae25716d461f18d465b045a1b518d2d5d3752d76631f69e"
+        },
+        {
+          "bytes": 10,
+          "name": "inject_time.txt",
+          "sha256": "c29e3f5b010ed03aeb4d1719328589d9050a85304f5bd003d1dd8c3fdfeb522a"
+        }
+      ],
+      "group": "RE1-SS/payment/cpu",
+      "partition": "evaluation",
+      "previously_exposed_group": false,
+      "root_service": "payment"
+    },
+    {
+      "case_id": "RE1-SS_payment_delay_1",
+      "dataset": "RE1-SS",
+      "directory": "RE1-SS/payment_delay/1",
+      "fault_type": "delay",
+      "files": [
+        {
+          "bytes": 3514723,
+          "name": "data.csv",
+          "sha256": "b404387498f2ca29dffa6010fd2bc2319049ce56d8f1dc33f829ca99ecfd4b63"
+        },
+        {
+          "bytes": 10,
+          "name": "inject_time.txt",
+          "sha256": "1ae01659b2eaf17eb4f96f834a7b58452ac5522c0649c1a63c17db5d978a07a5"
+        }
+      ],
+      "group": "RE1-SS/payment/delay",
+      "partition": "evaluation",
+      "previously_exposed_group": false,
+      "root_service": "payment"
+    },
+    {
+      "case_id": "RE1-SS_payment_disk_1",
+      "dataset": "RE1-SS",
+      "directory": "RE1-SS/payment_disk/1",
+      "fault_type": "disk",
+      "files": [
+        {
+          "bytes": 3381815,
+          "name": "data.csv",
+          "sha256": "cb6925ded6357a8a17eaed0dee176c0c502f88f4b2653893e64e119b8081a02a"
+        },
+        {
+          "bytes": 10,
+          "name": "inject_time.txt",
+          "sha256": "6939253cb0d0f4a28b1e06aa5a28bec5d8aa79b41d5304f50d243aa4d43f56ad"
+        }
+      ],
+      "group": "RE1-SS/payment/disk",
+      "partition": "evaluation",
+      "previously_exposed_group": false,
+      "root_service": "payment"
+    },
+    {
+      "case_id": "RE1-SS_payment_loss_1",
+      "dataset": "RE1-SS",
+      "directory": "RE1-SS/payment_loss/1",
+      "fault_type": "loss",
+      "files": [
+        {
+          "bytes": 3533764,
+          "name": "data.csv",
+          "sha256": "1cd40bfa346577a2872f8ca23929fdfa53b7301c8cf524b3b50927a3900e9694"
+        },
+        {
+          "bytes": 10,
+          "name": "inject_time.txt",
+          "sha256": "b8fc419890fd89b9f68d075b58dcf0b96e3bfe8cc1c82190a285c88e2e3eee99"
+        }
+      ],
+      "group": "RE1-SS/payment/loss",
+      "partition": "development",
+      "previously_exposed_group": false,
+      "root_service": "payment"
+    },
+    {
+      "case_id": "RE1-SS_payment_mem_1",
+      "dataset": "RE1-SS",
+      "directory": "RE1-SS/payment_mem/1",
+      "fault_type": "mem",
+      "files": [
+        {
+          "bytes": 3567000,
+          "name": "data.csv",
+          "sha256": "44e3d6ad0f7f047d2ead5647f003bfeb7c5b13655f43889d8b8df0bd9a9a292d"
+        },
+        {
+          "bytes": 10,
+          "name": "inject_time.txt",
+          "sha256": "b5984e27e10a2540242b776cc0b649037d1bfcd692ab4257164216da36d86463"
+        }
+      ],
+      "group": "RE1-SS/payment/mem",
+      "partition": "evaluation",
+      "previously_exposed_group": false,
+      "root_service": "payment"
+    },
+    {
+      "case_id": "RE1-SS_user_cpu_1",
+      "dataset": "RE1-SS",
+      "directory": "RE1-SS/user_cpu/1",
+      "fault_type": "cpu",
+      "files": [
+        {
+          "bytes": 3532162,
+          "name": "data.csv",
+          "sha256": "d615f28e9c174b477984ddfdd0148403e26b5ce841bd1a6b335ba55080861ee9"
+        },
+        {
+          "bytes": 10,
+          "name": "inject_time.txt",
+          "sha256": "c2e100a1dc79dcdca608e7a7bf350756a1fade6d5cb9512cf04e9fd969ec97a3"
+        }
+      ],
+      "group": "RE1-SS/user/cpu",
+      "partition": "development",
+      "previously_exposed_group": false,
+      "root_service": "user"
+    },
+    {
+      "case_id": "RE1-SS_user_delay_1",
+      "dataset": "RE1-SS",
+      "directory": "RE1-SS/user_delay/1",
+      "fault_type": "delay",
+      "files": [
+        {
+          "bytes": 3547497,
+          "name": "data.csv",
+          "sha256": "7e5642abf8fa36540e3c11e6c789fcfd0351c867b5dd0c4eca3dcfb1c4dc8915"
+        },
+        {
+          "bytes": 10,
+          "name": "inject_time.txt",
+          "sha256": "93103c4eea44df66854abe888b4f73adb371c359af64b8ba85c5a3c0e0ea7375"
+        }
+      ],
+      "group": "RE1-SS/user/delay",
+      "partition": "evaluation",
+      "previously_exposed_group": false,
+      "root_service": "user"
+    },
+    {
+      "case_id": "RE1-SS_user_disk_1",
+      "dataset": "RE1-SS",
+      "directory": "RE1-SS/user_disk/1",
+      "fault_type": "disk",
+      "files": [
+        {
+          "bytes": 3396866,
+          "name": "data.csv",
+          "sha256": "6d1731f69119bb1596f1c82023c369d88cf2fd4d2714ab138d5ee87cee6368a2"
+        },
+        {
+          "bytes": 10,
+          "name": "inject_time.txt",
+          "sha256": "613678d1bc84096b0015d7eee0d81dac73584d287ab53db745dea077dd5370e1"
+        }
+      ],
+      "group": "RE1-SS/user/disk",
+      "partition": "development",
+      "previously_exposed_group": false,
+      "root_service": "user"
+    },
+    {
+      "case_id": "RE1-SS_user_loss_1",
+      "dataset": "RE1-SS",
+      "directory": "RE1-SS/user_loss/1",
+      "fault_type": "loss",
+      "files": [
+        {
+          "bytes": 3540900,
+          "name": "data.csv",
+          "sha256": "3a82ffa9f3d1843e6600cade8a6b1077743e5d786a5067cfd689eddceff1c824"
+        },
+        {
+          "bytes": 10,
+          "name": "inject_time.txt",
+          "sha256": "303a4bbc5a67cf771b594ad7d5e92ee2318042f26d76330aee92407a6ccca12f"
+        }
+      ],
+      "group": "RE1-SS/user/loss",
+      "partition": "development",
+      "previously_exposed_group": false,
+      "root_service": "user"
+    },
+    {
+      "case_id": "RE1-SS_user_mem_1",
+      "dataset": "RE1-SS",
+      "directory": "RE1-SS/user_mem/1",
+      "fault_type": "mem",
+      "files": [
+        {
+          "bytes": 3131041,
+          "name": "data.csv",
+          "sha256": "49e3cab76ea8b873a3d5b90f748c6432ff8aa8c2dd35b262b071fd4e495644be"
+        },
+        {
+          "bytes": 10,
+          "name": "inject_time.txt",
+          "sha256": "aecc5071a9b3db33c4b9991b67d55ca1be00d5aa4eaeed542fce29745a70cfa9"
+        }
+      ],
+      "group": "RE1-SS/user/mem",
+      "partition": "development",
+      "previously_exposed_group": false,
+      "root_service": "user"
+    },
+    {
+      "case_id": "RE1-TT_ts-auth-service_cpu_1",
+      "dataset": "RE1-TT",
+      "directory": "RE1-TT/ts-auth-service_cpu/1",
+      "fault_type": "cpu",
+      "files": [
+        {
+          "bytes": 12776238,
+          "name": "data.csv",
+          "sha256": "834d7d63a7ad63f64811989bd842ebb3068a45781e5ad8021d3c7d8a1d9402f6"
+        },
+        {
+          "bytes": 10,
+          "name": "inject_time.txt",
+          "sha256": "1b922e31c96d959d595e695a827a7d04033df8d731b31ff6ec5b2958bbd751b1"
+        }
+      ],
+      "group": "RE1-TT/ts-auth-service/cpu",
+      "partition": "evaluation",
+      "previously_exposed_group": false,
+      "root_service": "ts-auth-service"
+    },
+    {
+      "case_id": "RE1-TT_ts-auth-service_delay_1",
+      "dataset": "RE1-TT",
+      "directory": "RE1-TT/ts-auth-service_delay/1",
+      "fault_type": "delay",
+      "files": [
+        {
+          "bytes": 12798571,
+          "name": "data.csv",
+          "sha256": "899881e4c724cbf91a03899ce90cd90f5c57c5c0b8a92fdacb611a972c6b9c00"
+        },
+        {
+          "bytes": 10,
+          "name": "inject_time.txt",
+          "sha256": "ecd422fc23bc5483ecb37e77fdecf3defd9a1c5c14d681703bcd6116bde668fa"
+        }
+      ],
+      "group": "RE1-TT/ts-auth-service/delay",
+      "partition": "evaluation",
+      "previously_exposed_group": false,
+      "root_service": "ts-auth-service"
+    },
+    {
+      "case_id": "RE1-TT_ts-auth-service_disk_1",
+      "dataset": "RE1-TT",
+      "directory": "RE1-TT/ts-auth-service_disk/1",
+      "fault_type": "disk",
+      "files": [
+        {
+          "bytes": 12890637,
+          "name": "data.csv",
+          "sha256": "3b0653ddc1bdb8d954adacffcadb49a7816ff130be7a281752c5c4ca1d88861a"
+        },
+        {
+          "bytes": 10,
+          "name": "inject_time.txt",
+          "sha256": "156b643d7b9d8ed552459c6bb6906ab99f4c6e9f66f9d84a1cbd8dd570de3c95"
+        }
+      ],
+      "group": "RE1-TT/ts-auth-service/disk",
+      "partition": "evaluation",
+      "previously_exposed_group": false,
+      "root_service": "ts-auth-service"
+    },
+    {
+      "case_id": "RE1-TT_ts-auth-service_loss_1",
+      "dataset": "RE1-TT",
+      "directory": "RE1-TT/ts-auth-service_loss/1",
+      "fault_type": "loss",
+      "files": [
+        {
+          "bytes": 12768144,
+          "name": "data.csv",
+          "sha256": "0b5c2c9e87813fc543c40a709c8053e46d3cb894351f0e5ee9400b609eab1957"
+        },
+        {
+          "bytes": 10,
+          "name": "inject_time.txt",
+          "sha256": "0abadec4fedba6a363ba907be566e92c451752fd5313807d027c9912db394918"
+        }
+      ],
+      "group": "RE1-TT/ts-auth-service/loss",
+      "partition": "development",
+      "previously_exposed_group": false,
+      "root_service": "ts-auth-service"
+    },
+    {
+      "case_id": "RE1-TT_ts-auth-service_mem_1",
+      "dataset": "RE1-TT",
+      "directory": "RE1-TT/ts-auth-service_mem/1",
+      "fault_type": "mem",
+      "files": [
+        {
+          "bytes": 12756884,
+          "name": "data.csv",
+          "sha256": "833b3159bc1cb09ad8d44e6861e7e0f6b2325412e06cbfc40d8605450cbc157b"
+        },
+        {
+          "bytes": 10,
+          "name": "inject_time.txt",
+          "sha256": "d8cc4371ac10502474890c1729bad40b8c8bf7b936804b78f9d756cec3a7c085"
+        }
+      ],
+      "group": "RE1-TT/ts-auth-service/mem",
+      "partition": "evaluation",
+      "previously_exposed_group": false,
+      "root_service": "ts-auth-service"
+    },
+    {
+      "case_id": "RE1-TT_ts-order-service_cpu_1",
+      "dataset": "RE1-TT",
+      "directory": "RE1-TT/ts-order-service_cpu/1",
+      "fault_type": "cpu",
+      "files": [
+        {
+          "bytes": 12913414,
+          "name": "data.csv",
+          "sha256": "9df6416285a61bb3ba97818a4f0d69e8dc3100a4eef0a2ddedc5e42030870472"
+        },
+        {
+          "bytes": 10,
+          "name": "inject_time.txt",
+          "sha256": "c7f341d19ed2319e52b8b942b7d4acb180d74ae5b7f766e20e077355965042ff"
+        }
+      ],
+      "group": "RE1-TT/ts-order-service/cpu",
+      "partition": "development",
+      "previously_exposed_group": false,
+      "root_service": "ts-order-service"
+    },
+    {
+      "case_id": "RE1-TT_ts-order-service_delay_1",
+      "dataset": "RE1-TT",
+      "directory": "RE1-TT/ts-order-service_delay/1",
+      "fault_type": "delay",
+      "files": [
+        {
+          "bytes": 12859683,
+          "name": "data.csv",
+          "sha256": "5fdc056ffd3497524cbf6fa7bcba69dc94c9efd32400e6cf7e6c47fa2913b4ea"
+        },
+        {
+          "bytes": 10,
+          "name": "inject_time.txt",
+          "sha256": "fcdf1689b65838d6eedf2f25572f3ea71b09449fb9d97e829ed5fbce1445e181"
+        }
+      ],
+      "group": "RE1-TT/ts-order-service/delay",
+      "partition": "evaluation",
+      "previously_exposed_group": false,
+      "root_service": "ts-order-service"
+    },
+    {
+      "case_id": "RE1-TT_ts-order-service_disk_1",
+      "dataset": "RE1-TT",
+      "directory": "RE1-TT/ts-order-service_disk/1",
+      "fault_type": "disk",
+      "files": [
+        {
+          "bytes": 13051749,
+          "name": "data.csv",
+          "sha256": "a81a943e62d1f5db3893bb4de8d575186b9e6f5227ee8518bd22c814608d5ea3"
+        },
+        {
+          "bytes": 10,
+          "name": "inject_time.txt",
+          "sha256": "e038afcaed7734ce093a6331bba4a248cbc6fd2b283905cfabacece19227ce8b"
+        }
+      ],
+      "group": "RE1-TT/ts-order-service/disk",
+      "partition": "development",
+      "previously_exposed_group": false,
+      "root_service": "ts-order-service"
+    },
+    {
+      "case_id": "RE1-TT_ts-order-service_loss_1",
+      "dataset": "RE1-TT",
+      "directory": "RE1-TT/ts-order-service_loss/1",
+      "fault_type": "loss",
+      "files": [
+        {
+          "bytes": 12833329,
+          "name": "data.csv",
+          "sha256": "dbcd6bec2639b2076c4e7843488ae9b2df3cb69a7e0beeab27b0694277ee44a6"
+        },
+        {
+          "bytes": 10,
+          "name": "inject_time.txt",
+          "sha256": "3a9621fda20644dbe7922e4be58565fdc61548f5bfd890ef8e25c77bb7aee6b7"
+        }
+      ],
+      "group": "RE1-TT/ts-order-service/loss",
+      "partition": "development",
+      "previously_exposed_group": false,
+      "root_service": "ts-order-service"
+    },
+    {
+      "case_id": "RE1-TT_ts-order-service_mem_1",
+      "dataset": "RE1-TT",
+      "directory": "RE1-TT/ts-order-service_mem/1",
+      "fault_type": "mem",
+      "files": [
+        {
+          "bytes": 12005119,
+          "name": "data.csv",
+          "sha256": "8d8acc299a1a9cf2a5a78bab27fdf4f2d15f79a0a6771149df4f7b0474b4a8c5"
+        },
+        {
+          "bytes": 10,
+          "name": "inject_time.txt",
+          "sha256": "2f889059eac4fa8964eca6459b021db53d87cff66a8e586ac4525d4facdd5daa"
+        }
+      ],
+      "group": "RE1-TT/ts-order-service/mem",
+      "partition": "development",
+      "previously_exposed_group": false,
+      "root_service": "ts-order-service"
+    },
+    {
+      "case_id": "RE1-TT_ts-route-service_cpu_1",
+      "dataset": "RE1-TT",
+      "directory": "RE1-TT/ts-route-service_cpu/1",
+      "fault_type": "cpu",
+      "files": [
+        {
+          "bytes": 12905389,
+          "name": "data.csv",
+          "sha256": "acc5aba5e990faf7e2eade5a93c7e7c0b5fe61d861ec34d410567b15f9eb9899"
+        },
+        {
+          "bytes": 10,
+          "name": "inject_time.txt",
+          "sha256": "3ce372e2436547e954ce3538162fe83472e8c38e3cffeaa98946d14a466d04f2"
+        }
+      ],
+      "group": "RE1-TT/ts-route-service/cpu",
+      "partition": "development",
+      "previously_exposed_group": false,
+      "root_service": "ts-route-service"
+    },
+    {
+      "case_id": "RE1-TT_ts-route-service_delay_1",
+      "dataset": "RE1-TT",
+      "directory": "RE1-TT/ts-route-service_delay/1",
+      "fault_type": "delay",
+      "files": [
+        {
+          "bytes": 12825892,
+          "name": "data.csv",
+          "sha256": "5d34387f29f47af82cc187b9133092e9cdfe97019d899409f8566075df98dc0c"
+        },
+        {
+          "bytes": 10,
+          "name": "inject_time.txt",
+          "sha256": "1ec3f902c5218dcab451f15e442e816d958b061d19198450201d480c3935f0bf"
+        }
+      ],
+      "group": "RE1-TT/ts-route-service/delay",
+      "partition": "development",
+      "previously_exposed_group": false,
+      "root_service": "ts-route-service"
+    },
+    {
+      "case_id": "RE1-TT_ts-route-service_disk_1",
+      "dataset": "RE1-TT",
+      "directory": "RE1-TT/ts-route-service_disk/1",
+      "fault_type": "disk",
+      "files": [
+        {
+          "bytes": 12958155,
+          "name": "data.csv",
+          "sha256": "3945e9bb8116a879b2eb98e53ea04401b18c519ec910157aac4e289af1676b22"
+        },
+        {
+          "bytes": 10,
+          "name": "inject_time.txt",
+          "sha256": "99bd011009690207817a0b20892f5108d01949fe5f2e4b212aaedc8e3609ea18"
+        }
+      ],
+      "group": "RE1-TT/ts-route-service/disk",
+      "partition": "evaluation",
+      "previously_exposed_group": false,
+      "root_service": "ts-route-service"
+    },
+    {
+      "case_id": "RE1-TT_ts-route-service_loss_1",
+      "dataset": "RE1-TT",
+      "directory": "RE1-TT/ts-route-service_loss/1",
+      "fault_type": "loss",
+      "files": [
+        {
+          "bytes": 11982900,
+          "name": "data.csv",
+          "sha256": "aee963e4dd734a3b5446b88bf09ec50d3c6040f4652ff00d326f6fc9d1e4540f"
+        },
+        {
+          "bytes": 10,
+          "name": "inject_time.txt",
+          "sha256": "5eea3008f20b5124fd48feb69bd0726dc147e66268abf6fa0686e840149749bc"
+        }
+      ],
+      "group": "RE1-TT/ts-route-service/loss",
+      "partition": "development",
+      "previously_exposed_group": false,
+      "root_service": "ts-route-service"
+    },
+    {
+      "case_id": "RE1-TT_ts-route-service_mem_1",
+      "dataset": "RE1-TT",
+      "directory": "RE1-TT/ts-route-service_mem/1",
+      "fault_type": "mem",
+      "files": [
+        {
+          "bytes": 11999371,
+          "name": "data.csv",
+          "sha256": "956c00f11cbfb56fb5c3057e3ff8a4ab2687c0ba8718f695c291ce82fbfe1931"
+        },
+        {
+          "bytes": 10,
+          "name": "inject_time.txt",
+          "sha256": "4da0cd855c21f6410e15f92ed943a9d3ff4aecedc23798e29a153d55596dd4d9"
+        }
+      ],
+      "group": "RE1-TT/ts-route-service/mem",
+      "partition": "development",
+      "previously_exposed_group": false,
+      "root_service": "ts-route-service"
+    },
+    {
+      "case_id": "RE1-TT_ts-train-service_cpu_1",
+      "dataset": "RE1-TT",
+      "directory": "RE1-TT/ts-train-service_cpu/1",
+      "fault_type": "cpu",
+      "files": [
+        {
+          "bytes": 12901723,
+          "name": "data.csv",
+          "sha256": "65daa160f1c7c6a1a91d89157c2c0e301e1e7e4a995069d619a5b6b1b8dc8167"
+        },
+        {
+          "bytes": 10,
+          "name": "inject_time.txt",
+          "sha256": "10dec435a9a3801904d8394fe3d47e65cf2a4238d11cf2d54adf367dab053228"
+        }
+      ],
+      "group": "RE1-TT/ts-train-service/cpu",
+      "partition": "development",
+      "previously_exposed_group": false,
+      "root_service": "ts-train-service"
+    },
+    {
+      "case_id": "RE1-TT_ts-train-service_delay_1",
+      "dataset": "RE1-TT",
+      "directory": "RE1-TT/ts-train-service_delay/1",
+      "fault_type": "delay",
+      "files": [
+        {
+          "bytes": 12811683,
+          "name": "data.csv",
+          "sha256": "d5fef188519714719a3eadda5cd117b7eebc3b74a5b289c250b3eead9a0110d4"
+        },
+        {
+          "bytes": 10,
+          "name": "inject_time.txt",
+          "sha256": "c3c0bee30bf1e9d96e70418ee2b1e1172c76d4b0ea936bfabac3656a561c4317"
+        }
+      ],
+      "group": "RE1-TT/ts-train-service/delay",
+      "partition": "development",
+      "previously_exposed_group": false,
+      "root_service": "ts-train-service"
+    },
+    {
+      "case_id": "RE1-TT_ts-train-service_disk_1",
+      "dataset": "RE1-TT",
+      "directory": "RE1-TT/ts-train-service_disk/1",
+      "fault_type": "disk",
+      "files": [
+        {
+          "bytes": 12918761,
+          "name": "data.csv",
+          "sha256": "b509a4951312f05bf9d18d1e3e1eef9ff1be715a8670a042130472f819eeedc6"
+        },
+        {
+          "bytes": 10,
+          "name": "inject_time.txt",
+          "sha256": "c1570f855e69cc3da3285c702cf6a95f7a0e1880b43134293f8cc76de4b870b9"
+        }
+      ],
+      "group": "RE1-TT/ts-train-service/disk",
+      "partition": "evaluation",
+      "previously_exposed_group": false,
+      "root_service": "ts-train-service"
+    },
+    {
+      "case_id": "RE1-TT_ts-train-service_loss_1",
+      "dataset": "RE1-TT",
+      "directory": "RE1-TT/ts-train-service_loss/1",
+      "fault_type": "loss",
+      "files": [
+        {
+          "bytes": 11913142,
+          "name": "data.csv",
+          "sha256": "46a4c63147c702f524adaa09ce3cd36b4b06894c55adde6aa1595df6872231c5"
+        },
+        {
+          "bytes": 10,
+          "name": "inject_time.txt",
+          "sha256": "dbcfb780aec78a884d899f54deb15b162d56f4eae1116af32e4f97fc07fb4891"
+        }
+      ],
+      "group": "RE1-TT/ts-train-service/loss",
+      "partition": "evaluation",
+      "previously_exposed_group": false,
+      "root_service": "ts-train-service"
+    },
+    {
+      "case_id": "RE1-TT_ts-train-service_mem_1",
+      "dataset": "RE1-TT",
+      "directory": "RE1-TT/ts-train-service_mem/1",
+      "fault_type": "mem",
+      "files": [
+        {
+          "bytes": 12963938,
+          "name": "data.csv",
+          "sha256": "9504bceaeae6f451fb4fc8c57f7ef0e1c3ee713ad3b4656c9528e9f678fac2c2"
+        },
+        {
+          "bytes": 10,
+          "name": "inject_time.txt",
+          "sha256": "fb7c421cd3d08721230fe47ef4593ce6024304b49cb6b17a4f806b64f8b662f5"
+        }
+      ],
+      "group": "RE1-TT/ts-train-service/mem",
+      "partition": "evaluation",
+      "previously_exposed_group": false,
+      "root_service": "ts-train-service"
+    },
+    {
+      "case_id": "RE1-TT_ts-travel-service_cpu_1",
+      "dataset": "RE1-TT",
+      "directory": "RE1-TT/ts-travel-service_cpu/1",
+      "fault_type": "cpu",
+      "files": [
+        {
+          "bytes": 12924162,
+          "name": "data.csv",
+          "sha256": "88e33f327ed258d6cb28fa257575000ef5c76e315387304a00bb62c1294e912c"
+        },
+        {
+          "bytes": 10,
+          "name": "inject_time.txt",
+          "sha256": "ce8ef62bcd9471afddc242ee450ae78b0e4b028a771d1a52cc2c50ca4269feb0"
+        }
+      ],
+      "group": "RE1-TT/ts-travel-service/cpu",
+      "partition": "evaluation",
+      "previously_exposed_group": false,
+      "root_service": "ts-travel-service"
+    },
+    {
+      "case_id": "RE1-TT_ts-travel-service_delay_1",
+      "dataset": "RE1-TT",
+      "directory": "RE1-TT/ts-travel-service_delay/1",
+      "fault_type": "delay",
+      "files": [
+        {
+          "bytes": 12756788,
+          "name": "data.csv",
+          "sha256": "b21209163abbcd190525522aa8d1a8801eb78b065f2fe8c25e81109686daeeef"
+        },
+        {
+          "bytes": 10,
+          "name": "inject_time.txt",
+          "sha256": "2defb5ffd72955ca1b03390e75edf06f9c1a28ab6c4ea638df33d2ac76358199"
+        }
+      ],
+      "group": "RE1-TT/ts-travel-service/delay",
+      "partition": "evaluation",
+      "previously_exposed_group": false,
+      "root_service": "ts-travel-service"
+    },
+    {
+      "case_id": "RE1-TT_ts-travel-service_disk_1",
+      "dataset": "RE1-TT",
+      "directory": "RE1-TT/ts-travel-service_disk/1",
+      "fault_type": "disk",
+      "files": [
+        {
+          "bytes": 12948269,
+          "name": "data.csv",
+          "sha256": "3b57ff62df57ff69d8fe5c26ac65f42769159a4c3f768d190a59ae9e1d947052"
+        },
+        {
+          "bytes": 10,
+          "name": "inject_time.txt",
+          "sha256": "0c40b8c00efc275a07ec762e8747758edead25e346a217e533067f4ff8b30a0c"
+        }
+      ],
+      "group": "RE1-TT/ts-travel-service/disk",
+      "partition": "development",
+      "previously_exposed_group": false,
+      "root_service": "ts-travel-service"
+    },
+    {
+      "case_id": "RE1-TT_ts-travel-service_loss_1",
+      "dataset": "RE1-TT",
+      "directory": "RE1-TT/ts-travel-service_loss/1",
+      "fault_type": "loss",
+      "files": [
+        {
+          "bytes": 12818513,
+          "name": "data.csv",
+          "sha256": "7978e352e09eced26e6868d8024a535ce5d59c91b9a342f0b8204aefcec9ad91"
+        },
+        {
+          "bytes": 10,
+          "name": "inject_time.txt",
+          "sha256": "dd6f8c6595368ba714ac9d0139e37ced78d270473cf30a2363adcc20a1503e11"
+        }
+      ],
+      "group": "RE1-TT/ts-travel-service/loss",
+      "partition": "development",
+      "previously_exposed_group": false,
+      "root_service": "ts-travel-service"
+    },
+    {
+      "case_id": "RE1-TT_ts-travel-service_mem_1",
+      "dataset": "RE1-TT",
+      "directory": "RE1-TT/ts-travel-service_mem/1",
+      "fault_type": "mem",
+      "files": [
+        {
+          "bytes": 13066256,
+          "name": "data.csv",
+          "sha256": "dc5b6146e6b2dda3af12afa03fded870b388f8d80b07831ff0b9e988e4ee6064"
+        },
+        {
+          "bytes": 10,
+          "name": "inject_time.txt",
+          "sha256": "0999d87e9cf92f2940b1ef3c4666261fbcba118d76cf21d439fb48b6f48a6e86"
+        }
+      ],
+      "group": "RE1-TT/ts-travel-service/mem",
+      "partition": "evaluation",
+      "previously_exposed_group": false,
+      "root_service": "ts-travel-service"
+    },
+    {
+      "case_id": "RE2-OB_checkoutservice_cpu_1",
+      "dataset": "RE2-OB",
+      "directory": "RE2-OB/checkoutservice_cpu/1",
+      "fault_type": "cpu",
+      "files": [
+        {
+          "bytes": 10,
+          "name": "inject_time.txt",
+          "sha256": "c17fcaa1047c07738176849000c1b88e1f0ddda57a2a73a42ab0c8c58c83e0a3"
+        },
+        {
+          "bytes": 23515107,
+          "name": "logs.csv",
+          "sha256": "223f8c3c8c0cd3de7e80b339b717810e6dc2b0727d89335cc3e39df6f0e5b03c"
+        },
+        {
+          "bytes": 6782127,
+          "name": "metrics.csv",
+          "sha256": "ca4be761207241c8c8d2111ebec6bab6cb5af45a71af4fbe8fa59af00aa84619"
+        },
+        {
+          "bytes": 71632229,
+          "name": "traces.csv",
+          "sha256": "ccc0c67829d37ccf82e2e1fc9ca4c658144b6418da48dd1dd17315903a896d52"
+        }
+      ],
+      "group": "RE2-OB/checkoutservice/cpu",
+      "partition": "development",
+      "previously_exposed_group": true,
+      "root_service": "checkoutservice"
+    },
+    {
+      "case_id": "RE2-OB_checkoutservice_delay_1",
+      "dataset": "RE2-OB",
+      "directory": "RE2-OB/checkoutservice_delay/1",
+      "fault_type": "delay",
+      "files": [
+        {
+          "bytes": 10,
+          "name": "inject_time.txt",
+          "sha256": "5b8132d68105c187d8aad124f7af4a8bdee399082a1fbf35f2f58aa9d1229d55"
+        },
+        {
+          "bytes": 15964589,
+          "name": "logs.csv",
+          "sha256": "a013f8e0735f01066c6ebc94397dcd3c54dd9c069e230bc5593833e7141e217e"
+        },
+        {
+          "bytes": 6841347,
+          "name": "metrics.csv",
+          "sha256": "62b77d02cc75d6fae967d357d09009b5a1fb203e2b5321dfed3335eef34caf63"
+        },
+        {
+          "bytes": 74050509,
+          "name": "traces.csv",
+          "sha256": "cac52d8cad94b1bcdce9517935e5507f2cb88af61faee5c13ed7ef202bc37b14"
+        }
+      ],
+      "group": "RE2-OB/checkoutservice/delay",
+      "partition": "development",
+      "previously_exposed_group": true,
+      "root_service": "checkoutservice"
+    },
+    {
+      "case_id": "RE2-OB_checkoutservice_disk_1",
+      "dataset": "RE2-OB",
+      "directory": "RE2-OB/checkoutservice_disk/1",
+      "fault_type": "disk",
+      "files": [
+        {
+          "bytes": 10,
+          "name": "inject_time.txt",
+          "sha256": "e99822a74ce4b3ddc30b528c502ff3fa8a9b6cc53ce730ca3b0dd2e66b0158af"
+        },
+        {
+          "bytes": 23483015,
+          "name": "logs.csv",
+          "sha256": "acace8ca6cf14dd5d754793310308e6e8f3e615c590ac6d55913e2e3a33011b9"
+        },
+        {
+          "bytes": 6890673,
+          "name": "metrics.csv",
+          "sha256": "af67b282f7f3cf87a80a8235692122e42cd0f00a83fbe91d1161481fac1f926e"
+        },
+        {
+          "bytes": 71462981,
+          "name": "traces.csv",
+          "sha256": "17fd758120a31094f548f277ac20699c2951bbbe343c57cad8b92fd236ac7ce1"
+        }
+      ],
+      "group": "RE2-OB/checkoutservice/disk",
+      "partition": "development",
+      "previously_exposed_group": true,
+      "root_service": "checkoutservice"
+    },
+    {
+      "case_id": "RE2-SS_carts_cpu_1",
+      "dataset": "RE2-SS",
+      "directory": "RE2-SS/carts_cpu/1",
+      "fault_type": "cpu",
+      "files": [
+        {
+          "bytes": 10,
+          "name": "inject_time.txt",
+          "sha256": "3f36b0fc7d05c41dc5677b85fa6226b558edd1281a83f632b0495a0b3516ab34"
+        },
+        {
+          "bytes": 17534710,
+          "name": "logs.csv",
+          "sha256": "cc3f5c5c767ba4776ef2c79cbe34a0d05130c526256e42842bc268809112752e"
+        },
+        {
+          "bytes": 6792025,
+          "name": "metrics.csv",
+          "sha256": "02f0adbf0ed42279526c34a32733a303feb8155cfd3681e2dfd780037a6048c2"
+        }
+      ],
+      "group": "RE2-SS/carts/cpu",
+      "partition": "development",
+      "previously_exposed_group": true,
+      "root_service": "carts"
+    },
+    {
+      "case_id": "RE2-SS_carts_delay_1",
+      "dataset": "RE2-SS",
+      "directory": "RE2-SS/carts_delay/1",
+      "fault_type": "delay",
+      "files": [
+        {
+          "bytes": 10,
+          "name": "inject_time.txt",
+          "sha256": "e03d56f9096f1c428b587ef5273aa9678c24695428448c4c6ffac8056d66fce8"
+        },
+        {
+          "bytes": 16805214,
+          "name": "logs.csv",
+          "sha256": "07dba0133a5d804b90966a57f4ce7413cbd48a00a8c12ecb2e11266900215fc4"
+        },
+        {
+          "bytes": 6795920,
+          "name": "metrics.csv",
+          "sha256": "980e891dc691045016e456519ba78b72526a5b4ff8f99312694a529767618baf"
+        }
+      ],
+      "group": "RE2-SS/carts/delay",
+      "partition": "development",
+      "previously_exposed_group": true,
+      "root_service": "carts"
+    },
+    {
+      "case_id": "RE2-SS_carts_disk_1",
+      "dataset": "RE2-SS",
+      "directory": "RE2-SS/carts_disk/1",
+      "fault_type": "disk",
+      "files": [
+        {
+          "bytes": 10,
+          "name": "inject_time.txt",
+          "sha256": "df31e6ccef10f7b026e7a67fa100473e9b77c94dd2b948af27fbd491bd7e1894"
+        },
+        {
+          "bytes": 17790632,
+          "name": "logs.csv",
+          "sha256": "62093a693a5cf24aef450cceb4e0ff6ff675821959bb9a8042fb31674ae07b43"
+        },
+        {
+          "bytes": 6895114,
+          "name": "metrics.csv",
+          "sha256": "8cb8eebb947424958b4020420e1a039c1f3ced25f03cf47984fdf05a6cfea7a9"
+        }
+      ],
+      "group": "RE2-SS/carts/disk",
+      "partition": "development",
+      "previously_exposed_group": true,
+      "root_service": "carts"
+    },
+    {
+      "case_id": "RE2-TT_ts-auth-service_cpu_1",
+      "dataset": "RE2-TT",
+      "directory": "RE2-TT/ts-auth-service_cpu/1",
+      "fault_type": "cpu",
+      "files": [
+        {
+          "bytes": 10,
+          "name": "inject_time.txt",
+          "sha256": "9217645ed126bbf5641f4ed2263f848b8336526a58db0c574301137d93648831"
+        },
+        {
+          "bytes": 181151448,
+          "name": "logs.csv",
+          "sha256": "cc4f50409c884e4b34429149dfb973379bab02c6f32252d11303dcb07fc51fbd"
+        },
+        {
+          "bytes": 26832487,
+          "name": "metrics.csv",
+          "sha256": "b22c35b3b1340abc2898812c8626e42293013bd02f98e6928aff1ee77ce9ddae"
+        },
+        {
+          "bytes": 174262891,
+          "name": "traces.csv",
+          "sha256": "08dee341e9f5bad916b44859d63689f62884f2f1293b15fbe64ce01dac7d4d6f"
+        }
+      ],
+      "group": "RE2-TT/ts-auth-service/cpu",
+      "partition": "development",
+      "previously_exposed_group": true,
+      "root_service": "ts-auth-service"
+    },
+    {
+      "case_id": "RE2-TT_ts-auth-service_delay_1",
+      "dataset": "RE2-TT",
+      "directory": "RE2-TT/ts-auth-service_delay/1",
+      "fault_type": "delay",
+      "files": [
+        {
+          "bytes": 10,
+          "name": "inject_time.txt",
+          "sha256": "6b50e3c5db3ee0c3a3e7b5ca6c6f2e4251fd76405739bd0bf3d36aa1ce00d5bf"
+        },
+        {
+          "bytes": 69432659,
+          "name": "logs.csv",
+          "sha256": "d262a8a72a30df410b22bc50ffbe0c9dc70a58cf65c459bebe1e9f3b115c6036"
+        },
+        {
+          "bytes": 26904724,
+          "name": "metrics.csv",
+          "sha256": "a4bdd6d53522a7fb9f7dcc2a4bb009c7493e4937dacc6c65b82a9e7ff1ac7efa"
+        },
+        {
+          "bytes": 175380764,
+          "name": "traces.csv",
+          "sha256": "9ec6c1a1375b08ea27641451b715b599d9ab8d6297fe5785368386a06a4f9979"
+        }
+      ],
+      "group": "RE2-TT/ts-auth-service/delay",
+      "partition": "development",
+      "previously_exposed_group": true,
+      "root_service": "ts-auth-service"
+    },
+    {
+      "case_id": "RE2-TT_ts-auth-service_disk_1",
+      "dataset": "RE2-TT",
+      "directory": "RE2-TT/ts-auth-service_disk/1",
+      "fault_type": "disk",
+      "files": [
+        {
+          "bytes": 10,
+          "name": "inject_time.txt",
+          "sha256": "9c4383747b1c6a4872d7008968b08552a99231c9ace2e3116815b822855f2728"
+        },
+        {
+          "bytes": 98232998,
+          "name": "logs.csv",
+          "sha256": "79ce14f3e2296ed435631510ecc7619d36210e2fc1ca3a8f9f394f0b48f9c038"
+        },
+        {
+          "bytes": 26984327,
+          "name": "metrics.csv",
+          "sha256": "1b377351aa195992030299ccc15b7b3e9a1a74062628a3fafb336bb9e39ffa73"
+        },
+        {
+          "bytes": 106190659,
+          "name": "traces.csv",
+          "sha256": "1e158f3f9a1da648253752565f09bd9fe639abc831e3f73c4c5943bbdac3145b"
+        }
+      ],
+      "group": "RE2-TT/ts-auth-service/disk",
+      "partition": "development",
+      "previously_exposed_group": true,
+      "root_service": "ts-auth-service"
+    },
+    {
+      "case_id": "RE3-OB_adservice_f3_1",
+      "dataset": "RE3-OB",
+      "directory": "RE3-OB/adservice_f3/1",
+      "fault_type": "f3",
+      "files": [
+        {
+          "bytes": 10,
+          "name": "inject_time.txt",
+          "sha256": "cbe30ff13bb6f3da75dcc04cf201c3a5bef0a9cda7cd18ebd0f028d170487716"
+        },
+        {
+          "bytes": 11129186,
+          "name": "logs.csv",
+          "sha256": "1d5ead7af8ff21b93e0d7350b050b56d419e42e14ea210266acc605e7d1d1c7b"
+        },
+        {
+          "bytes": 6241421,
+          "name": "metrics.csv",
+          "sha256": "7f2d932acc03896d7fe9b71d2ff3a03ceaf87c3eed071d7094505630b6fcfd2a"
+        },
+        {
+          "bytes": 29613484,
+          "name": "traces.csv",
+          "sha256": "c0b23303b448fff4a2629514184da2e47e20c2e183cd4b04a420f15cfe216e1e"
+        }
+      ],
+      "group": "RE3-OB/adservice/f3",
+      "partition": "development",
+      "previously_exposed_group": true,
+      "root_service": "adservice"
+    },
+    {
+      "case_id": "RE3-OB_adservice_f4_1",
+      "dataset": "RE3-OB",
+      "directory": "RE3-OB/adservice_f4/1",
+      "fault_type": "f4",
+      "files": [
+        {
+          "bytes": 10,
+          "name": "inject_time.txt",
+          "sha256": "c81bebc12ab5bcedfeec566430752ec960b5223a7724bb35dc3f59acd4e77556"
+        },
+        {
+          "bytes": 14060930,
+          "name": "logs.csv",
+          "sha256": "44fe674df37d78b2938b849ee53d6330b0a1713c8020e29ecc67c6598d4d6914"
+        },
+        {
+          "bytes": 6226453,
+          "name": "metrics.csv",
+          "sha256": "d82ac9d1a950fdbca9e6b4b9b2fda2878bdb3799e63943e5619b2384681f565e"
+        },
+        {
+          "bytes": 29461704,
+          "name": "traces.csv",
+          "sha256": "1bd9c5d1f9e6805291e5e52b6db92872bcd3630418d79b98cbdb7848ff160898"
+        }
+      ],
+      "group": "RE3-OB/adservice/f4",
+      "partition": "development",
+      "previously_exposed_group": true,
+      "root_service": "adservice"
+    },
+    {
+      "case_id": "RE3-OB_adservice_f5_1",
+      "dataset": "RE3-OB",
+      "directory": "RE3-OB/adservice_f5/1",
+      "fault_type": "f5",
+      "files": [
+        {
+          "bytes": 10,
+          "name": "inject_time.txt",
+          "sha256": "b9cbe318eba267533abe6431d857667dfdea38629fa5a15f388778a4cec00fb8"
+        },
+        {
+          "bytes": 10867881,
+          "name": "logs.csv",
+          "sha256": "dadfbc8628c9e92b1770a1ad339f7e67c721daf25eac6cb5427cf19d0cebfd7d"
+        },
+        {
+          "bytes": 6071492,
+          "name": "metrics.csv",
+          "sha256": "56fba9a246945013800d9d76e91c212bacc683df8e0737e6232223f7b869ae1b"
+        },
+        {
+          "bytes": 29152903,
+          "name": "traces.csv",
+          "sha256": "f52767a7e911d91b625c06618cec4efcb7cf41597d44da44a81cb29681be4a32"
+        }
+      ],
+      "group": "RE3-OB/adservice/f5",
+      "partition": "development",
+      "previously_exposed_group": true,
+      "root_service": "adservice"
+    }
+  ],
+  "counts": {
+    "development": 57,
+    "evaluation": 30
+  },
+  "manifest_digest": "90cb46c4d1b8eb76e6ad826323896608edda575a6b830928e2857358396c41b1",
+  "name": "guide_manifest",
+  "protocol": {
+    "evaluation_fraction": 0.4,
+    "exposure_records": [
+      {
+        "cases": 12,
+        "sha256": "ec1364af130e7aba59560626c351e72bc0fb88b40f06db12a19952728329ef4b"
+      }
+    ],
+    "grouping": "dataset/root_service/fault_type",
+    "scope": "available local cases; no guarantee of full-dataset coverage",
+    "seed": "t12-guide-v1",
+    "signal_strata": "root-visible metrics / metric-weak / no detected metric signal; not a causal label",
+    "version": "guide-v1"
+  },
+  "run_id": "20261019T153938887769Z-1bdd49a447c2",
+  "run_type": "benchmark_manifest"
+}

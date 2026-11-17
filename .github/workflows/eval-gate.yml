@@ -1,0 +1,38 @@
+name: Nidan offline evaluation gate
+# Manual-only for now: run it from the Actions tab. Restore "on: [push, pull_request]" when CI work resumes.
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  offline-gate:
+    runs-on: ubuntu-latest
+    env:
+      NIDAN_LLM_PROVIDER: offline
+      NIDAN_JUDGE_SAMPLE_RATE: "0.3"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install the approved stack
+        run: python -m pip install -r requirements.txt
+      - name: Lint
+        run: python -m ruff check nidan tests scripts/check_gate.py
+      - name: Offline tests and deliberate regression check
+        run: python -m pytest -q tests
+      - name: Full fixture evaluation
+        run: |
+          python -m nidan.eval.runner --name ci
+          python - <<'PY'
+          import json, subprocess, sys
+          from pathlib import Path
+          paths = list(Path('data/runs').glob('*.json'))
+          runs = [(p, json.loads(p.read_text())) for p in paths]
+          ci = max((item for item in runs if item[1].get('name') == 'ci'), key=lambda item: item[1]['created_at'])
+          subprocess.run([sys.executable, 'scripts/check_gate.py', str(ci[0])], check=True)
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: evaluation-records
+          path: data/runs/*.json
