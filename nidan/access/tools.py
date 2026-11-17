@@ -14,15 +14,42 @@ from nidan.models import Observation, ServiceEdge, ToolError
 from nidan.signal.detection import detect_anomalies, normalize_counter_metrics
 from nidan.signal.logs import template_logs
 
+# What a model reads when choosing and calling a tool (a Q5 variable). Each names its arguments and the
+# one vendor namespace it accepts; none suggests a concrete identifier, so reconciliation stays the
+# agent's job. An identifier from another namespace raises ToolError naming the tool that lists it.
 TOOL_DESCRIPTIONS = {
-    "detect_anomalies": "Find sustained telemetry changes in Prometheus anchor identifiers.",
-    "get_service_topology": "Read dependency edges in the selected topology namespace.",
-    "list_entities": "List identifiers exposed by one backend without revealing opaque mappings.",
-    "get_entity_details": "Read display metadata for a Dynatrace service identifier.",
-    "search_logs": "Search templated logs by a Splunk service identifier.",
-    "query_metric": "Read metric samples for a Dynatrace service identifier.",
-    "get_user_impact": "Read user-visible symptoms through the experience namespace.",
-    "search_knowledge": "Retrieve runbooks and postmortems matching the observed signature.",
+    "detect_anomalies": (
+        "Find sustained telemetry changes, keyed by Prometheus anchor identifiers. "
+        "Arguments: service_id (optional, a Prometheus id from list_entities backend=prometheus)."
+    ),
+    "get_service_topology": (
+        "Read caller-depends-on-callee edges. Arguments: namespace ('tempo' for Prometheus anchor names, "
+        "the default, or 'dynatrace' for Dynatrace ids); service_id (optional, an id in that namespace)."
+    ),
+    "list_entities": (
+        "List the identifiers one backend exposes, with display names only where that backend shows them. "
+        "Arguments: backend (one of 'prometheus', 'splunk', 'dynatrace', 'experience')."
+    ),
+    "get_entity_details": (
+        "Read display metadata for one Dynatrace service. "
+        "Arguments: entity_id (a Dynatrace id from list_entities backend=dynatrace)."
+    ),
+    "search_logs": (
+        "Search templated logs for one Splunk source. "
+        "Arguments: service_id (a Splunk id from list_entities backend=splunk)."
+    ),
+    "query_metric": (
+        "Read metric samples for one Dynatrace service. "
+        "Arguments: entity_id (a Dynatrace id from list_entities backend=dynatrace)."
+    ),
+    "get_user_impact": (
+        "Read user-visible symptoms for one experience-layer entity. "
+        "Arguments: entity_id (an experience id from list_entities backend=experience)."
+    ),
+    "search_knowledge": (
+        "Retrieve runbooks and postmortems matching a symptom description. "
+        "Arguments: query (text); service (optional, a canonical service name to scope the search)."
+    ),
 }
 
 

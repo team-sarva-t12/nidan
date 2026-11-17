@@ -156,7 +156,7 @@ def _entity_vocabulary(observations: Sequence[Observation]) -> tuple[set[str], s
     return {name for name in names if len(name) >= 3}, {metric for metric in metrics if len(metric) >= 3}
 
 
-def _mentions(text: str, name: str) -> bool:
+def mentions_name(text: str, name: str) -> bool:
     """Match a whole name, treating '-' as part of a name so 'user' does not match 'user-facing'."""
     return re.search(rf"(?<![\w-]){re.escape(name.lower())}(?![\w-])", text.lower()) is not None
 
@@ -170,15 +170,15 @@ def _unsupported_facts(
     """Return a description of every fact in the claim that its cited evidence does not contain."""
     problems: list[str] = []
     all_evidence = " ".join(item.text for item in evidence)
-    named = {name for name in vocabulary if _mentions(text, name)}
+    named = {name for name in vocabulary if mentions_name(text, name)}
     named.update(match.group(1).rstrip(".:") for match in _CANDIDATE.finditer(text))
     named = {name for name in named if name.lower() not in _NARRATIVE}
-    absent = sorted(name for name in named if not _mentions(all_evidence, name))
+    absent = sorted(name for name in named if not mentions_name(all_evidence, name))
     if absent:
         problems.append("names not in cited evidence: " + ", ".join(absent))
 
     named_metrics = {name for name in named if name in metrics}
-    pools = [item for item in evidence if not named_metrics or any(_mentions(item.text, m) for m in named_metrics)]
+    pools = [item for item in evidence if not named_metrics or any(mentions_name(item.text, m) for m in named_metrics)]
     quoted_numbers = _NUMBER.findall(_TIMESTAMP.sub(" ", text))
     unmatched = [number for number in quoted_numbers if not any(_same_figure(number, value)
                                                                 for item in pools for value in item.numbers)]

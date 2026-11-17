@@ -120,6 +120,7 @@ def run_ablation_arm(
         "dataset_digest": dataset_digest,
         "provider": selected_provider.name,
         "provider_family": selected_provider.family,
+        "models_used": sorted({model for row in case_records for model in row["diagnostics"].get("models", [])}),
         "judge_case_ids": [row["case_id"] for row in case_records
                            if _sample_for_judge(row["case_id"], settings.judge_sample_rate)],
         "metrics": aggregate(results),
@@ -282,6 +283,8 @@ def _run_one_case(
                 "knowledge_exposure": _knowledge_exposure(case, output),
                 "prompt_tokens": metered.prompt_tokens,
                 "completion_tokens": metered.completion_tokens,
+                # The snapshots replies reported; with pinning on this is always the pinned one.
+                "models": sorted(metered.models),
             }
         )
     if judge is not None and judge_records is not None:

@@ -186,13 +186,16 @@ class OfflineReasoner:
         fault = str(hypotheses[0].get("suspected_fault", "unknown")) if hypotheses else "unknown"
         ids = _supporting_ids(hypotheses[0] if hypotheses else {})
         if not service or not ids:
-            return {"answer": "Evidence is insufficient to identify a root cause.", "claims": []}
+            return {"answer": "Evidence is insufficient to identify a root cause.", "claims": [], "ranking": []}
         claim_text = f"{service} is the leading candidate for the {fault} fault based on the observed evidence."
         claims = [{"text": claim_text, "evidence_ids": ids}]
+        # Candidate order = hypothesis order, limited to hypotheses with cited support (the claims below).
+        ranking = [{"service": service, "fault": fault}]
         for hypothesis in hypotheses[1:]:
             alternative = str(hypothesis.get("suspected_service", ""))
             supporting = _supporting_ids(hypothesis)
             if alternative and supporting:
+                ranking.append({"service": alternative, "fault": str(hypothesis.get("suspected_fault", "unknown"))})
                 claims.append(
                     {
                         "text": f"{alternative} is an alternative candidate for the "
@@ -247,7 +250,7 @@ class OfflineReasoner:
                         "evidence_ids": citations,
                     }
                 )
-        return {"answer": claim_text, "claims": claims}
+        return {"answer": claim_text, "claims": claims, "ranking": ranking}
 
     def _remediate(self, request: Mapping[str, Any]) -> dict[str, object]:
         """Propose like a naive on-call engineer, so raw proposals can fail validation honestly.

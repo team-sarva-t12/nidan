@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from typing import Literal
 
 from pydantic import Field, SecretStr, field_validator
@@ -17,20 +18,35 @@ class Settings(BaseSettings):
 
     model_config = SettingsConfigDict(
         env_prefix="NIDAN_",
-        env_file=".env",
+        env_file=os.environ.get("NIDAN_ENV_FILE", ".env") or None,
         env_file_encoding="utf-8",
         extra="forbid",
         frozen=True,
     )
 
-    llm_provider: Literal["auto", "anthropic", "offline"] = "auto"
+    # Generator selection. 'openai' means any OpenAI-compatible endpoint (OpenAI itself, or a proxy via
+    # openai_base_url). The model fields mean: llm_model is what is REQUESTED; llm_model_version is the
+    # dated snapshot every reply must REPORT. That split pins the model even on endpoints that accept
+    # only an alias, and a reply from any other snapshot fails the case instead of mixing models.
+    llm_provider: Literal["auto", "anthropic", "openai", "offline"] = "auto"
     llm_model: str = "claude-sonnet"
-    llm_model_cheap: str = "claude-haiku"
+    llm_model_cheap: str = ""  # empty: the planner uses llm_model and llm_model_version
     llm_model_version: str = ""
     llm_model_cheap_version: str = ""
-    llm_temperature: Literal[0.0] = 0.0
+    # Always 0 (baseline determinism rule). A float field fixed at 0 rather than Literal[0.0], which
+    # rejected the string '0.0' read from .env files and crashed startup.
+    llm_temperature: float = Field(default=0.0, ge=0.0, le=0.0)
+    llm_seed: int | None = 0  # sent where supported (OpenAI); another determinism aid beside temperature 0
+    llm_json_mode: bool = True  # ask the endpoint for a guaranteed JSON object where supported
+    llm_max_output_tokens: int = Field(default=4096, gt=0)
+    llm_timeout_s: float = Field(default=120.0, gt=0, allow_inf_nan=False)
+    llm_max_retries: int = Field(default=2, ge=0, le=5)  # transient 429/5xx only; replies are idempotent reads
+    allow_unpinned_model: bool = False  # testing escape hatch; recorded in every fingerprint
+    openai_base_url: str = ""  # empty: api.openai.com
+    anthropic_base_url: str = ""  # empty: api.anthropic.com
     judge_provider: Literal["auto", "openai"] = "auto"
     judge_deployment: str = ""
+    judge_model_version: str = ""  # snapshot the judge's replies must report; empty: judge_deployment
     judge_sample_rate: float = Field(default=0.3, ge=0.0, le=1.0)
     max_tool_calls: int = Field(default=30, gt=0)
     entity_probe_limit: int = Field(default=3, gt=0)
@@ -65,7 +81,12 @@ class Settings(BaseSettings):
     data_source: Literal["fixtures", "rcaeval", "live"] = "fixtures"
     knowledge_backend: Literal["memory", "qdrant"] = "memory"
     cache_enabled: bool = True
-    prompt_version: str = "p3-v3"
+    prompt_version: str = "p4-v1"
+    # How observations are shown to a model. Full payloads always stay in state for verification and
+    # scoring; compaction only shortens what a prompt carries (benchmark prompts were ~75k tokens each).
+    prompt_compact: bool = True
+    prompt_max_list_items: int = Field(default=20, ge=2)
+    prompt_max_text_chars: int = Field(default=400, ge=40)
     anthropic_api_key: SecretStr = Field(default=SecretStr(""), exclude=True)
     openai_api_key: SecretStr = Field(default=SecretStr(""), exclude=True)
     token_pricing: dict[str, tuple[float, float]] = Field(default_factory=dict)
@@ -90,6 +111,14 @@ class Settings(BaseSettings):
     langfuse_secret_key: SecretStr = Field(default=SecretStr(""), exclude=True)
     grafana_admin_password: SecretStr = Field(default=SecretStr(""), exclude=True)
 
+    @field_validator("openai_base_url", "anthropic_base_url")
+    @classmethod
+    def _validate_base_url(cls, value: str) -> str:
+        """Fail at startup on a malformed endpoint rather than on the first paid call of a long run."""
+        if value and not value.startswith(("https://", "http://")):
+            raise ValueError("model endpoint base URLs must start with https:// or http://")
+        return value.rstrip("/")
+
     @field_validator("node_tool_limits", mode="before")
     @classmethod
     def _validate_node_limits(cls, value: dict[str, int]) -> dict[str, int]:
@@ -106,4 +135,6 @@ class Settings(BaseSettings):
         return self.model_dump(mode="json")
 
 
+# NIDAN_ENV_FILE picks the dotenv file ('' disables it). It is read here and only here, because the
+# test suite must never pick up a developer's real keys from .env: tests run with no keys, no network.
 settings = Settings()

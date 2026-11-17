@@ -1257,6 +1257,122 @@ def test_openai_usage_and_metering_stay_behind_provider_boundary() -> None:
     assert calls[0]["temperature"] == 0
 
 
+_GL_SETTINGS = {
+    "llm_provider": "openai",
+    "llm_model": "gpt-4o-mini",
+    "llm_model_version": "gpt-4o-mini-2024-07-18",
+    "openai_api_key": "test-key-not-real",
+    "openai_base_url": "https://proxy.example.com/openai/v1/",
+    "token_pricing": {"gpt-4o-mini-2024-07-18": (0.15, 0.60)},
+    "usd_to_inr": 88.0,
+}
+
+
+def _fake_openai(monkeypatch: pytest.MonkeyPatch, reported_model: str = "gpt-4o-mini-2024-07-18") -> dict:
+    """Install a fake 'openai' module so provider wiring is tested with no network and no key."""
+    import sys
+
+    seen: dict[str, object] = {}
+
+    class FakeOpenAI:
+        def __init__(self, **kwargs: object) -> None:
+            seen["client"] = kwargs
+            self.chat = SimpleNamespace(completions=SimpleNamespace(create=self._create))
+
+        def _create(self, **kwargs: object) -> object:
+            seen["request"] = kwargs
+            return SimpleNamespace(
+                model=reported_model,
+                choices=[SimpleNamespace(message=SimpleNamespace(content='{"hypotheses": []}'))],
+                usage=SimpleNamespace(prompt_tokens=1_000_000, completion_tokens=1_000_000),
+            )
+
+    monkeypatch.setitem(sys.modules, "openai", SimpleNamespace(OpenAI=FakeOpenAI))
+    return seen
+
+
+def test_openai_compatible_generator_is_wired_entirely_from_settings(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Endpoint, key, alias, snapshot pin, JSON mode, seed and pricing all come from configuration."""
+    from nidan.agent import llm
+
+    seen = _fake_openai(monkeypatch)
+    monkeypatch.setattr(llm, "settings", Settings(_env_file=None, **_GL_SETTINGS))
+
+    provider = llm.build_provider()
+    response = provider.complete("Reply with JSON.", '{"task": "hypothesise"}', cheap=True)
+
+    assert provider.family == "gpt"
+    assert seen["client"]["base_url"] == "https://proxy.example.com/openai/v1"
+    assert seen["client"]["api_key"] == "test-key-not-real"
+    assert seen["request"]["model"] == "gpt-4o-mini"
+    assert seen["request"]["response_format"] == {"type": "json_object"}
+    assert seen["request"]["seed"] == 0 and seen["request"]["temperature"] == 0.0
+    assert response.model == "gpt-4o-mini-2024-07-18"
+    assert response.cost_inr == pytest.approx((0.15 + 0.60) * 88.0)
+
+
+def test_reply_from_another_snapshot_fails_instead_of_mixing_models(monkeypatch: pytest.MonkeyPatch) -> None:
+    from nidan.agent import llm
+
+    _fake_openai(monkeypatch, reported_model="gpt-4o-mini-2025-01-01")
+    monkeypatch.setattr(llm, "settings", Settings(_env_file=None, **_GL_SETTINGS))
+
+    with pytest.raises(llm.ModelVersionMismatchError, match="pinned to 'gpt-4o-mini-2024-07-18'"):
+        llm.build_provider().complete("system", "{}")
+
+
+def test_unpinned_generator_needs_the_explicit_testing_switch(monkeypatch: pytest.MonkeyPatch) -> None:
+    from nidan.agent import llm
+
+    _fake_openai(monkeypatch, reported_model="gpt-4o-mini-2025-01-01")
+    unpinned = {**_GL_SETTINGS, "llm_model_version": "", "token_pricing": {"gpt-4o-mini": (0.15, 0.60)}}
+    monkeypatch.setattr(llm, "settings", Settings(_env_file=None, **unpinned))
+    with pytest.raises(ValueError, match="dated snapshot"):
+        llm.build_provider()
+
+    monkeypatch.setattr(llm, "settings", Settings(_env_file=None, **unpinned, allow_unpinned_model=True))
+    assert llm.build_provider().complete("system", "{}").model == "gpt-4o-mini-2025-01-01"
+
+
+def test_hosted_generator_refuses_to_start_without_pricing(monkeypatch: pytest.MonkeyPatch) -> None:
+    from nidan.agent import llm
+
+    _fake_openai(monkeypatch)
+    monkeypatch.setattr(llm, "settings", Settings(_env_file=None, **{**_GL_SETTINGS, "token_pricing": {}}))
+
+    with pytest.raises(RuntimeError, match="TOKEN_PRICING"):
+        llm.build_provider()
+
+
+def test_auto_selects_the_configured_openai_endpoint_and_keeps_the_judge_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Sharing the OpenAI key with the generator must not silently switch on a same-family judge."""
+    from nidan.agent import llm
+
+    _fake_openai(monkeypatch)
+    monkeypatch.setattr(llm.importlib.util, "find_spec", lambda name: object() if name == "openai" else None)
+    monkeypatch.setattr(llm, "settings", Settings(_env_file=None, **{**_GL_SETTINGS, "llm_provider": "auto"}))
+
+    assert llm.build_provider().family == "gpt"
+    assert llm.build_judge_provider() is None
+
+
+def test_anthropic_reply_from_another_snapshot_is_refused() -> None:
+    from nidan.agent.llm import AnthropicProvider, ModelVersionMismatchError, TokenPricing
+
+    reply = SimpleNamespace(model="claude-x-20990101", content=[SimpleNamespace(text="{}")],
+                            usage=SimpleNamespace(input_tokens=1, output_tokens=1))
+    provider = AnthropicProvider(client=SimpleNamespace(messages=SimpleNamespace(create=lambda **_: reply)),
+                                 model="claude-x", pricing=TokenPricing(1, 1, 80), snapshot="claude-x-20250101")
+
+    with pytest.raises(ModelVersionMismatchError):
+        provider.complete("system", "{}")
+
+
+def test_invalid_endpoint_url_fails_at_startup() -> None:
+    with pytest.raises(ValueError, match="https://"):
+        Settings(_env_file=None, openai_base_url="proxy.example.com/v1")
+
+
 def test_alert_normalization_and_deduplication_expiry(monkeypatch: pytest.MonkeyPatch) -> None:
     from nidan.api import alerts
 
@@ -1737,7 +1853,12 @@ def test_final_answer_cannot_bypass_verified_claims() -> None:
 
     verdict = investigate_case(load_fixture_suite()[0], provider=UncheckedAnswerProvider())
     assert "imaginary" not in verdict.answer and "99999" not in verdict.answer
-    assert verdict.answer == " ".join(claim.text for claim in verdict.claims if claim.verified)
+    # The answer is a code-written ranking sentence followed by the verified claims, nothing else.
+    verified_text = " ".join(claim.text for claim in verdict.claims if claim.verified)
+    assert verdict.answer.endswith(verified_text)
+    import re
+
+    assert re.match(r"^[\w.-]+ is the leading candidate for the \w+ fault\. ", verdict.answer)
     assert verdict.claims and all(claim.evidence_ids for claim in verdict.claims)
 
 
@@ -2107,3 +2228,147 @@ def test_actual_retrieval_probe_count_matches_stage_audit() -> None:
     stage = next(item for item in diagnostics['stages'] if item['stage'] == 'retrieve')
     assert diagnostics['initial_retrieval']['retrieval_calls'] == stage['tool_calls']
     assert stage['tool_calls'] > 1
+
+
+# --- Phase 2: output schemas, compact prompts, structured ranking ---------------------------------
+
+
+class _RecordingProvider:
+    """Wrap the offline reasoner and keep every request, to inspect exactly what a model receives."""
+
+    name = "recording"
+    family = "rules"
+
+    def __init__(self) -> None:
+        from nidan.agent.llm import OfflineProvider
+
+        self.offline = OfflineProvider()
+        self.requests: list[dict[str, object]] = []
+
+    def complete(self, system: str, user: str, *, cheap: bool = False) -> LLMResponse:
+        self.requests.append(json.loads(user))
+        return self.offline.complete(system, user, cheap=cheap)
+
+
+def test_every_reasoning_request_states_its_output_schema() -> None:
+    """A hosted model gets the reply shape in the request; the offline reasoner gets the same input."""
+    from nidan.agent.nodes import _OUTPUT_SCHEMAS
+
+    provider = _RecordingProvider()
+    _graph_state(load_fixture_suite()[0], provider)
+
+    tasks = {request["task"] for request in provider.requests}
+    assert {"reconcile", "hypothesise", "investigate", "propagate", "remediate"} <= tasks
+    for request in provider.requests:
+        assert request["output_schema"] == _OUTPUT_SCHEMAS[request["task"]]
+
+
+def test_remediation_schema_reveals_no_validator_rule() -> None:
+    """Baseline rule 10: the allowed action classes and the validator's checks stay out of the prompt."""
+    from nidan.agent.nodes import _OUTPUT_SCHEMAS
+    from nidan.verify.validators import ACTION_CLASSES
+
+    schema_text = json.dumps(_OUTPUT_SCHEMAS["remediate"]).lower()
+
+    assert not any(action in schema_text for action in ACTION_CLASSES)
+    for rule_word in ("grounding", "destructive", "diagnosed", "procedure_", "validator", "block"):
+        assert rule_word not in schema_text
+
+
+def _metric_observation(samples: int) -> Observation:
+    rows = [{"timestamp": f"t{index}", "metric": metric, "value": float(index)}
+            for index in range(samples) for metric in ("cpu", "mem")]
+    return Observation(observation_id="m", kind="metric", source="dynatrace", service="unknown",
+                       summary="samples", payload={"backend_id": "SERVICE-X", "samples": rows})
+
+
+def test_compact_view_keeps_each_metrics_baseline_and_latest_points() -> None:
+    from nidan.agent.nodes import _dump
+
+    shown = _dump(_metric_observation(500))["payload"]["samples"]
+
+    for metric in ("cpu", "mem"):
+        points = [row for row in shown if row.get("metric") == metric and "value" in row]
+        assert [row["timestamp"] for row in points] == ["t0", "t1", "t2", "t495", "t496", "t497", "t498", "t499"]
+        assert {"metric": metric, "omitted_samples": 492} in shown
+
+
+def test_compact_view_groups_repeated_log_lines_with_counts_signatures_first() -> None:
+    from nidan.agent.nodes import _dump
+    from nidan.signal.logs import template_logs
+
+    raw = [{"service": "s", "level": "INFO", "message": f"heartbeat ok after {index} ms"} for index in range(900)]
+    raw += [{"service": "s", "level": "ERROR", "message": "PoolAcquireTimeout: connection pool exhausted"}] * 40
+    logs = Observation(observation_id="l", kind="logs", source="splunk", service="unknown", summary="logs",
+                       payload={"backend_id": "app:x:prod", "records": template_logs(raw)})
+
+    groups = _dump(logs)["payload"]["records"]
+
+    assert len(groups) == 2
+    assert groups[0]["fault_signature"] == "connection_pool" and groups[0]["count"] == 40
+    assert groups[1]["count"] == 900
+
+
+def test_compaction_shortens_prompts_but_never_the_evidence_in_state(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verification and scoring must keep checking claims against the full payload."""
+    from nidan.agent import nodes
+
+    observation = _metric_observation(500)
+    compact = json.dumps(nodes._dump(observation))
+    monkeypatch.setattr(nodes, "settings", Settings(_env_file=None, prompt_compact=False))
+    full = json.dumps(nodes._dump(observation))
+
+    assert len(compact) * 10 < len(full)
+    assert len(observation.payload["samples"]) == 1000
+
+
+def test_ranking_scores_a_model_that_phrases_claims_its_own_way() -> None:
+    """AC@k must not depend on the model using one sentence pattern; the explicit ranking decides."""
+    from nidan.eval.scoring import score_case
+    from nidan.models import GroundTruth
+
+    class PlainSpokenModel(_RecordingProvider):
+        def complete(self, system: str, user: str, *, cheap: bool = False) -> LLMResponse:
+            request = json.loads(user)
+            response = super().complete(system, user, cheap=cheap)
+            if request["task"] != "propagate":
+                return response
+            offline = json.loads(response.text)
+            leading = offline["ranking"][0]["service"]
+            ids = offline["claims"][0]["evidence_ids"]
+            reply = {
+                "answer": f"Most likely {leading}.",
+                "ranking": [*offline["ranking"], {"service": "made-up-service", "fault": "unknown"}],
+                "claims": [{"text": f"Evidence points at {leading} first.", "evidence_ids": ids}],
+            }
+            return LLMResponse(json.dumps(reply), 0, 0, "plain", 0.0)
+
+    case = load_fixture_suite()[0]
+    state = _graph_state(case, PlainSpokenModel())
+    truth = GroundTruth.model_validate(case["ground_truth"])
+
+    assert state["verdict"].answer.startswith(f"{truth.root_cause_service} is the leading candidate")
+    assert score_case(state["verdict"], truth, state["observations"])["ac_at_1"] == 1.0
+    assert any("does not name an observed service" in error for error in state["reasoning_errors"])
+    assert "made-up-service" not in state["verdict"].answer
+
+
+def test_ranked_service_without_a_verified_claim_is_not_published() -> None:
+    """A candidate enters the published ranking only through a claim that passed verification."""
+    from nidan.agent.graph import _grounded_ranking
+    from nidan.models import Claim
+
+    verified = [Claim(text="ledger pool waits rose sharply.", evidence_ids=["a"], verified=True)]
+    ranking = [{"service": "checkout", "fault": "cpu_saturation"}, {"service": "ledger", "fault": "connection_pool"}]
+
+    assert _grounded_ranking(ranking, verified) == [{"service": "ledger", "fault": "connection_pool"}]
+
+
+def test_run_record_names_the_model_snapshots_that_answered() -> None:
+    from nidan.agent.llm import OfflineProvider
+    from nidan.eval.runner import run_ablation_arm
+
+    record = run_ablation_arm(load_fixture_suite()[:1], provider=OfflineProvider(), save=False)
+
+    assert record["models_used"] == ["offline-rules-v1"]
+    assert record["cases"][0]["diagnostics"]["models"] == ["offline-rules-v1"]
