@@ -33,6 +33,7 @@ from nidan.models import (
     Verdict,
 )
 from nidan.verify.validators import (
+    mentions_name,
     validate_entity_links,
     validate_remediation,
     verify_claims,
@@ -116,6 +117,8 @@ class InvestigationState(TypedDict, total=False):
     entity_map: dict[str, EntityLink]
     hypotheses: list[Hypothesis]
     draft_claims: list[Claim]
+    # The model's explicit candidate order from propagate; decide grounds it before publishing.
+    ranking: list[dict[str, str]]
     claims: list[Claim]
     answer: str
     remediation: RemediationAction | None
@@ -294,7 +297,8 @@ def build_investigation_graph(
                 "answer": "Evidence is insufficient to identify a root cause; the investigation abstains.",
                 "claims": checked_claims,
             }
-        answer = " ".join(claim.text for claim in verified_claims)
+        ranked = _grounded_ranking(state.get("ranking") or _hypothesis_ranking(hypotheses), verified_claims)
+        answer = " ".join([*_ranking_sentences(ranked), *(claim.text for claim in verified_claims)])
         return {"answer": answer, "claims": checked_claims}
 
     def validate(state: InvestigationState) -> dict[str, object]:
@@ -404,6 +408,39 @@ def investigate_case(
         }
     )
     return result["verdict"]
+
+
+def _hypothesis_ranking(hypotheses: Sequence[Hypothesis]) -> list[dict[str, str]]:
+    """Fallback order when propagate gave no ranking: the hypotheses in the order formed."""
+    return [{"service": item.suspected_service, "fault": item.suspected_fault} for item in hypotheses]
+
+
+def _grounded_ranking(ranking: Sequence[Mapping[str, str]], verified: Sequence[Claim]) -> list[dict[str, str]]:
+    """Keep only candidates that at least one verified claim names, in the model's order.
+
+    The ranking is what AC@k scores, so it must not introduce a cause the evidence did not
+    support: a service enters the published ranking only through a claim that passed verification.
+    """
+    verified_text = " ".join(claim.text for claim in verified)
+    grounded: list[dict[str, str]] = []
+    for entry in ranking:
+        service = str(entry.get("service", ""))
+        if service and mentions_name(verified_text, service) and service not in {item["service"] for item in grounded}:
+            grounded.append({"service": service, "fault": str(entry.get("fault") or "unknown")})
+    return grounded
+
+
+def _ranking_sentences(ranked: Sequence[Mapping[str, str]]) -> list[str]:
+    """Render the ranking in the fixed phrasing the scorer reads, independent of the model's prose.
+
+    Scoring AC@k from free text penalised a correct model for wording; code-written sentences in
+    one stable form make the ranking measurable for any model, offline or hosted.
+    """
+    sentences = []
+    for position, entry in enumerate(ranked):
+        role = "the leading candidate" if position == 0 else "an alternative candidate"
+        sentences.append(f"{entry['service']} is {role} for the {entry['fault']} fault.")
+    return sentences
 
 
 def _retry_needed(state: InvestigationState) -> str:

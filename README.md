@@ -54,6 +54,34 @@ python -m nidan.eval.compare data/runs/<a>.json data/runs/<b>.json
 python scripts/check_gate.py data/runs/<run>.json --baseline data/baseline.json
 ```
 
+## Hosted models (real LLM)
+
+The reasoning model is chosen entirely in `.env`; switching provider, endpoint or model needs no code change.
+
+```bash
+python -m pip install -r requirements-hosted.txt
+cp .env.example .env        # then edit .env (never commit it)
+```
+
+| Setting | Meaning |
+|---|---|
+| `NIDAN_LLM_PROVIDER` | `offline` (free, rule-based), `openai` (OpenAI or any OpenAI-compatible endpoint), `anthropic`, or `auto` |
+| `NIDAN_OPENAI_BASE_URL` | Optional OpenAI-compatible endpoint (e.g. a course proxy); empty = api.openai.com |
+| `NIDAN_LLM_MODEL` | The model name to **request** (may be an alias such as `gpt-4o-mini`) |
+| `NIDAN_LLM_MODEL_VERSION` | The dated snapshot every reply must **report**; a reply from any other snapshot fails the case |
+| `NIDAN_TOKEN_PRICING`, `NIDAN_USD_TO_INR` | Per-million-token USD prices per snapshot and a fixed FX rate; hosted runs refuse to start without them |
+| `NIDAN_PROMPT_COMPACT` | Shorten observations in prompts (logs grouped, metric series sampled); full evidence is still verified |
+
+Smoke test against the configured model (fixtures, then five development benchmark cases):
+
+```bash
+NIDAN_CACHE_ENABLED=false python -m nidan.eval.runner --name smoke-fixtures
+NIDAN_CACHE_ENABLED=false NIDAN_DATA_SOURCE=rcaeval NIDAN_BENCHMARK_PARTITION=development   python -m nidan.eval.runner --name smoke-dev --limit 5   --manifest data/runs/20261019T153938887769Z-1bdd49a447c2.json --case-directory data/rcaeval
+```
+
+Each run record lists `models_used`, per-case `reasoning_errors` (malformed replies) and per-stage tokens and
+cost. Tests never read `.env` and never call a model.
+
 ## Benchmark data (RCAEval)
 
 The RCAEval telemetry (about 1.8 GB) is **not stored in git**: several files exceed GitHub's 100 MB limit.

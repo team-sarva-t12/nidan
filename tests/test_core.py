@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 import pytest
 from pydantic import ValidationError
@@ -1161,3 +1162,13 @@ def test_indicator_scoring_can_use_a_valid_reconciled_backend_identifier() -> No
     assert score_case(verdict.model_copy(update={'entity_map': {'ledger/splunk': bad}}), truth,
                       [observation])['indicator_accuracy'] == 0.0
 
+
+
+def test_documented_env_example_loads_and_temperature_stays_zero(tmp_path: Path) -> None:
+    """Copying .env.example to .env must start cleanly; a non-zero temperature must still fail."""
+    loaded = Settings(_env_file=".env.example")
+    assert loaded.llm_temperature == 0.0
+    bad = tmp_path / "bad.env"
+    bad.write_text("NIDAN_LLM_TEMPERATURE=0.7\n")
+    with pytest.raises(ValidationError):
+        Settings(_env_file=str(bad))

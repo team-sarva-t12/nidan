@@ -25,9 +25,67 @@ from nidan.verify.validators import hypothesis_has_evidence, validate_entity_lin
 _LOG = structlog.get_logger(__name__)
 _ModelT = TypeVar("_ModelT", bound=BaseModel)
 _REASONING_SYSTEM = (
-    "You are an incident investigator. Use only supplied observations, cite their observation ids, "
-    "and return one JSON object that follows the requested task."
+    "You are an incident investigator working across separate vendor monitoring tools. Use only the "
+    "observations supplied, and cite them by their observation_id. Reply with exactly one JSON object "
+    "that matches the output_schema in the request: the same keys, the stated types, nothing else."
 )
+_FAULT_CLASSES = (
+    "connection_pool | cpu_saturation | memory_leak | code_exception | disk_pressure | network_delay | "
+    "packet_loss | socket_failure | unknown"
+)
+# The reply shape each task expects. These describe structure and citation, never the remediation
+# validator's rules (baseline rule 10): how often an honest proposal fails validation is the Q4 finding.
+# Every task request carries its schema, so the offline reasoner and a hosted model get identical input.
+_OUTPUT_SCHEMAS: dict[str, dict[str, object]] = {
+    "reconcile": {
+        "links": [{
+            "entity": "a canonical service name from known_services",
+            "backend": "prometheus | splunk | dynatrace | experience",
+            "backend_id": "the identifier exactly as that backend lists it",
+            "method": "short name of the evidence that identifies it, e.g. display_name or metric_correlation",
+            "evidence_ids": ["observation_id whose content shows this identity"],
+            "confidence": "number from 0 to 1",
+        }],
+    },
+    "hypothesise": {
+        "hypotheses": [{
+            "statement": "one sentence naming the suspected origin and fault",
+            "suspected_service": "a canonical service name from known_services",
+            "suspected_fault": _FAULT_CLASSES,
+            "test": "the tool call or observation that would refute this hypothesis",
+            "supported_by": ["observation_id of service-specific evidence (metric anomaly or log signature)"],
+            "refuted_by": ["observation_id that contradicts it"],
+            "confidence": "number from 0 to 1",
+        }],
+    },
+    "investigate": {
+        "calls": [{"tool": "a name from available_tools", "arguments": {"argument_name": "value"}}],
+        "results": [{
+            "suspected_service": "the hypothesis being updated",
+            "supported_by": ["observation_id"],
+            "refuted_by": ["observation_id"],
+        }],
+    },
+    "propagate": {
+        "answer": "a short summary of the diagnosis",
+        "ranking": [{"service": "canonical service name, most likely origin first", "fault": _FAULT_CLASSES}],
+        "claims": [{
+            "text": "one factual sentence; keep services that are only affected separate from candidate causes",
+            "evidence_ids": ["observation_id whose content contains every fact in the sentence"],
+        }],
+    },
+    "remediate": {
+        "action": {
+            "action_class": "short snake_case name of the action type",
+            "target_service": "the service the action changes",
+            "description": "the concrete steps to take",
+            "reversible": "true or false",
+            "rollback": "how to undo the action",
+            "requires_privilege": "true or false",
+        },
+        "action_may_be_null": "set action to null if you propose no action",
+    },
+}
 
 
 class ReasoningNodes:
@@ -57,6 +115,7 @@ class ReasoningNodes:
             }
         request = {
             "task": "reconcile",
+            "output_schema": _OUTPUT_SCHEMAS["reconcile"],
             "known_services": known_services,
             "observations": [_dump(item) for item in observations],
         }
@@ -87,6 +146,7 @@ class ReasoningNodes:
         previous = list(state.get("hypotheses", [])) if state.get("retry_fired") else []
         request = {
             "task": "hypothesise",
+            "output_schema": _OUTPUT_SCHEMAS["hypothesise"],
             "known_services": _known_services(observations),
             "observations": [_dump(item) for item in observations],
             "excluded_services": [item.suspected_service for item in previous],
@@ -108,6 +168,7 @@ class ReasoningNodes:
         observations = list(state.get("observations", []))
         request = {
             "task": "investigate",
+            "output_schema": _OUTPUT_SCHEMAS["investigate"],
             "hypotheses": [item.model_dump(mode="json") for item in state.get("hypotheses", [])],
             "entity_map": {key: value.model_dump(mode="json") for key, value in state.get("entity_map", {}).items()},
             "observations": [_dump(item) for item in observations],
@@ -204,11 +265,7 @@ class ReasoningNodes:
         observations = list(state.get("observations", []))
         request = {
             "task": "propagate",
-            "answer_contract": (
-                "State causal candidates explicitly in order: SERVICE is the leading candidate for FAULT; "
-                "SERVICE is an alternative candidate for FAULT. Cite observations in every claim. "
-                "Describe affected downstream services separately from candidate causes."
-            ),
+            "output_schema": _OUTPUT_SCHEMAS["propagate"],
             "known_services": _known_services(observations),
             "observations": [_dump(item) for item in observations],
             "hypotheses": [item.model_dump(mode="json") for item in state.get("hypotheses", [])],
@@ -221,6 +278,7 @@ class ReasoningNodes:
         return {
             "answer": str(answer),
             "draft_claims": claims,
+            "ranking": _ranking(result, _known_services(observations), reasoning_errors),
             "cost_inr": response.cost_inr,
             "reasoning_errors": reasoning_errors,
         }
@@ -261,6 +319,7 @@ class ReasoningNodes:
         ]
         request = {
             "task": "remediate",
+            "output_schema": _OUTPUT_SCHEMAS["remediate"],
             "target_service": target.suspected_service,
             "fault_type": target.suspected_fault,
             "procedures": procedures,
@@ -442,8 +501,131 @@ def _known_fields(raw: Mapping[str, object], model: type[BaseModel]) -> dict[str
     return {key: value for key, value in raw.items() if key in model.model_fields}
 
 
+def _ranking(
+    payload: Mapping[str, object] | None,
+    known_services: Sequence[str],
+    errors: list[str],
+) -> list[dict[str, str]]:
+    """Keep the model's explicit candidate order, limited to services the investigation observed.
+
+    The ranking is what AC@k scores. Reading it from a structured field rather than from prose
+    means a model is not penalised for its phrasing, and a name no tool returned cannot be ranked.
+    """
+    raw = (payload or {}).get("ranking", [])
+    if not isinstance(raw, list):
+        errors.append("propagate: 'ranking' must be a list")
+        return []
+    known = set(known_services)
+    ranking: list[dict[str, str]] = []
+    for index, entry in enumerate(raw):
+        service = entry.get("service") if isinstance(entry, Mapping) else None
+        if not isinstance(service, str) or service not in known:
+            errors.append(f"propagate: ranking[{index}] does not name an observed service")
+            continue
+        if service not in {item["service"] for item in ranking}:
+            ranking.append({"service": service, "fault": str(entry.get("fault") or "unknown")})
+    return ranking
+
+
 def _dump(item: Observation) -> dict[str, object]:
-    return item.model_dump(mode="json")
+    """Show one observation to a model: in full, or compacted when prompt_compact is on.
+
+    Compaction changes only what the prompt carries. State keeps the full payload, so claim
+    verification, entity checks and scoring still see all the evidence. Benchmark prompts were
+    about 75k tokens per call, mostly raw metric samples, and log-heavy cases exceeded a 128k
+    context window outright.
+    """
+    data = item.model_dump(mode="json")
+    if not settings.prompt_compact:
+        return data
+    payload = dict(data.get("payload") or {})
+    if item.kind == "logs" and isinstance(payload.get("records"), list):
+        payload["records"] = _grouped_log_records(payload["records"])
+    if item.kind == "metric" and isinstance(payload.get("samples"), list):
+        payload["samples"] = _sampled_series(payload["samples"])
+    data["payload"] = _shrink(payload)
+    data["summary"] = _clip(str(data.get("summary", "")))
+    if data.get("query"):
+        data["query"] = _clip(str(data["query"]))
+    return data
+
+
+_LOG_GROUP_FIELDS = ("severity", "template", "stack_frame", "fault_signature", "upstream_target")
+
+
+def _grouped_log_records(records: Sequence[object]) -> list[object]:
+    """Collapse identical templated lines into one entry with a count; signatures and errors first.
+
+    Templating already removed volatile numbers and ids, so a thousand records are usually a
+    handful of distinct templates, and the count preserves how often each occurred.
+    """
+    groups: dict[tuple[object, ...], dict[str, object]] = {}
+    for record in records:
+        if not isinstance(record, Mapping):
+            continue
+        key = tuple(record.get(field) for field in _LOG_GROUP_FIELDS)
+        group = groups.get(key)
+        if group is None:
+            group = {field: record.get(field) for field in _LOG_GROUP_FIELDS}
+            group.update({"count": 0, "first_seen": record.get("timestamp"), "last_seen": record.get("timestamp")})
+            groups[key] = group
+        group["count"] = int(group["count"]) + 1
+        group["last_seen"] = record.get("timestamp")
+    ordered = sorted(
+        groups.values(),
+        key=lambda group: (not group.get("fault_signature"), group.get("severity") != "error", -int(group["count"])),
+    )
+    limit = settings.prompt_max_list_items
+    if len(ordered) > limit:
+        return [*ordered[:limit], {"omitted_groups": len(ordered) - limit}]
+    return list(ordered)
+
+
+def _sampled_series(samples: Sequence[object]) -> list[object]:
+    """Keep each metric's first 3 and last 5 points, in original order, plus a count of the rest.
+
+    Per-metric sampling (rather than a head and tail of the mixed list) keeps every metric's
+    baseline and its latest values, which is what onset and magnitude reasoning compares.
+    """
+    positions: dict[object, list[int]] = {}
+    for index, sample in enumerate(samples):
+        if isinstance(sample, Mapping):
+            positions.setdefault(sample.get("metric"), []).append(index)
+    keep: set[int] = set()
+    omitted: dict[object, int] = {}
+    for metric, indexes in positions.items():
+        chosen = indexes if len(indexes) <= 8 else indexes[:3] + indexes[-5:]
+        keep.update(chosen)
+        if len(indexes) > len(chosen):
+            omitted[metric] = len(indexes) - len(chosen)
+    result: list[object] = [samples[index] for index in sorted(keep)]
+    result.extend({"metric": metric, "omitted_samples": count} for metric, count in omitted.items())
+    return result
+
+
+def _shrink(value: object) -> object:
+    """Bound any remaining long list or string, marking how much was left out."""
+    if isinstance(value, str):
+        return _clip(value)
+    if isinstance(value, Mapping):
+        return {key: _shrink(item) for key, item in value.items()}
+    if isinstance(value, list):
+        limit = settings.prompt_max_list_items
+        if len(value) <= limit:
+            return [_shrink(item) for item in value]
+        head = limit // 2
+        tail = limit - head
+        return [
+            *(_shrink(item) for item in value[:head]),
+            {"omitted_items": len(value) - limit},
+            *(_shrink(item) for item in value[-tail:]),
+        ]
+    return value
+
+
+def _clip(text: str) -> str:
+    limit = settings.prompt_max_text_chars
+    return text if len(text) <= limit else f"{text[:limit]}... [+{len(text) - limit} chars]"
 
 
 def _json(request: Mapping[str, object]) -> str:

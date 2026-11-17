@@ -1,4 +1,9 @@
-"""Keep hosted-model SDK traffic behind one provider boundary and expose offline fallback."""
+"""Keep hosted-model SDK traffic behind one provider boundary and expose offline fallback.
+
+All model calls in the project go through this module (baseline non-negotiable: one module may
+import a model SDK). Providers are selected purely from settings, so switching between the
+offline reasoner, Anthropic, OpenAI, or any OpenAI-compatible endpoint is a .env change.
+"""
 
 from __future__ import annotations
 
@@ -16,6 +21,15 @@ from nidan.config.settings import settings
 
 _LOG = structlog.get_logger(__name__)
 _JSON_START = re.compile(r"\{", re.MULTILINE)
+_DATED = re.compile(r"(?:\d{4}-\d{2}-\d{2}|\d{8})")
+
+
+class ModelVersionMismatchError(RuntimeError):
+    """A reply came from a different model snapshot than the one this run is pinned to.
+
+    Raised rather than recorded: continuing would silently mix two models in one result. It is a
+    RuntimeError, so reasoning nodes do not treat it as a malformed reply; the runner fails the case.
+    """
 
 
 @dataclass(frozen=True, slots=True)
@@ -44,6 +58,19 @@ class TokenPricing:
             raise ValueError("pricing rates must be finite and nonnegative")
         usd = (prompt_tokens * self.input_usd_per_million + completion_tokens * self.output_usd_per_million) / 1_000_000
         return usd * self.usd_to_inr
+
+
+@dataclass(frozen=True, slots=True)
+class ModelRoute:
+    """What to request, which snapshot replies must report, and how to price it.
+
+    Separating the requested name from the pinned snapshot lets a run stay pinned on endpoints
+    that accept only an alias: the alias is requested and every reply's reported model is checked.
+    """
+
+    request: str
+    snapshot: str | None
+    pricing: TokenPricing
 
 
 class Provider(Protocol):
@@ -85,9 +112,13 @@ class AnthropicProvider:
         cheap_model: str | None = None,
         pricing: TokenPricing | None = None,
         cheap_pricing: TokenPricing | None = None,
+        snapshot: str | None = None,
+        cheap_snapshot: str | None = None,
     ) -> None:
         self.model = model or settings.llm_model_version or settings.llm_model
-        self.cheap_model = cheap_model or settings.llm_model_cheap_version or settings.llm_model_cheap
+        self.cheap_model = cheap_model or settings.llm_model_cheap_version or settings.llm_model_cheap or self.model
+        self._snapshot = snapshot
+        self._cheap_snapshot = cheap_snapshot
         self._pricing = pricing
         self._cheap_pricing = cheap_pricing
         if self._pricing is None:
@@ -97,11 +128,16 @@ class AnthropicProvider:
                 from anthropic import Anthropic
             except ImportError as exc:
                 raise RuntimeError(
-                    "Anthropic SDK is not installed; use the offline provider or install the approved SDK"
+                    "Anthropic SDK is not installed; install requirements-hosted.txt or use the offline provider"
                 ) from exc
             if not settings.anthropic_api_key.get_secret_value():
                 raise RuntimeError("NIDAN_ANTHROPIC_API_KEY is required for hosted inference")
-            client = Anthropic(api_key=settings.anthropic_api_key.get_secret_value())
+            client = Anthropic(
+                api_key=settings.anthropic_api_key.get_secret_value(),
+                base_url=settings.anthropic_base_url or None,
+                timeout=settings.llm_timeout_s,
+                max_retries=settings.llm_max_retries,
+            )
         self._client = client
 
     def complete(self, system: str, user: str, *, cheap: bool = False) -> LLMResponse:
@@ -112,11 +148,13 @@ class AnthropicProvider:
         pricing = self._cheap_pricing if cheap else self._pricing
         result = self._client.messages.create(
             model=model,
-            max_tokens=4096,
+            max_tokens=settings.llm_max_output_tokens,
             temperature=settings.llm_temperature,
             system=system,
             messages=[{"role": "user", "content": user}],
         )
+        snapshot = self._cheap_snapshot if cheap else self._snapshot
+        reported = _verified_model(getattr(result, "model", None), model, snapshot)
         text = "".join(str(block.text) for block in result.content if hasattr(block, "text"))
         prompt_tokens = int(result.usage.input_tokens)
         completion_tokens = int(result.usage.output_tokens)
@@ -124,13 +162,17 @@ class AnthropicProvider:
             text=text,
             prompt_tokens=prompt_tokens,
             completion_tokens=completion_tokens,
-            model=model,
+            model=reported,
             cost_inr=_priced_cost(pricing, prompt_tokens, completion_tokens, model),
         )
 
 
 class OpenAIProvider:
-    """Call the independent GPT family through the approved SDK for later judge work."""
+    """Call any OpenAI-compatible chat endpoint: OpenAI itself, or a proxy set by openai_base_url.
+
+    The same class serves as the generator (llm_provider=openai) and as the independent judge;
+    family 'gpt' lets the judge guard refuse a judge from the generator's own family.
+    """
 
     name = "openai"
     family = "gpt"
@@ -141,33 +183,62 @@ class OpenAIProvider:
         client: object | None = None,
         model: str | None = None,
         pricing: TokenPricing | None = None,
+        cheap_model: str | None = None,
+        cheap_pricing: TokenPricing | None = None,
+        snapshot: str | None = None,
+        cheap_snapshot: str | None = None,
+        json_mode: bool = False,
+        seed: int | None = None,
     ) -> None:
         self.model = model or settings.judge_deployment
         if not self.model:
-            raise ValueError("judge_deployment must name a pinned OpenAI model")
+            raise ValueError("an OpenAI model name is required (NIDAN_LLM_MODEL or NIDAN_JUDGE_DEPLOYMENT)")
+        self.cheap_model = cheap_model or self.model
         self._pricing = pricing
+        self._cheap_pricing = cheap_pricing or (pricing if self.cheap_model == self.model else None)
+        self._snapshot = snapshot
+        self._cheap_snapshot = cheap_snapshot if cheap_model else snapshot
+        self._json_mode = json_mode
+        self._seed = seed
         if self._pricing is None:
             raise RuntimeError(f"pricing for {self.model} must be pinned before provider setup")
         if client is None:
             try:
                 from openai import OpenAI
             except ImportError as exc:
-                raise RuntimeError("OpenAI SDK is not installed; install the approved SDK before judge runs") from exc
+                raise RuntimeError("OpenAI SDK is not installed; install requirements-hosted.txt") from exc
             if not settings.openai_api_key.get_secret_value():
-                raise RuntimeError("NIDAN_OPENAI_API_KEY is required for hosted judging")
-            client = OpenAI(api_key=settings.openai_api_key.get_secret_value())
+                raise RuntimeError("NIDAN_OPENAI_API_KEY is required for OpenAI-compatible inference")
+            client = OpenAI(
+                api_key=settings.openai_api_key.get_secret_value(),
+                base_url=settings.openai_base_url or None,
+                timeout=settings.llm_timeout_s,
+                max_retries=settings.llm_max_retries,
+            )
         self._client = client
 
     def complete(self, system: str, user: str, *, cheap: bool = False) -> LLMResponse:
         """Return one deterministic chat completion with its provider-reported usage."""
-        del cheap
-        if self._pricing is None:
-            raise RuntimeError(f"pricing for {self.model} must be pinned before a paid judge call")
-        result = self._client.chat.completions.create(
-            model=self.model,
-            temperature=settings.llm_temperature,
-            messages=[{"role": "system", "content": system}, {"role": "user", "content": user}],
-        )
+        if cheap and self._cheap_pricing is None:
+            raise RuntimeError(f"pricing for the cheap model {self.cheap_model} must be pinned before a paid run")
+        model = self.cheap_model if cheap else self.model
+        pricing = self._cheap_pricing if cheap else self._pricing
+        if pricing is None:
+            raise RuntimeError(f"pricing for {model} must be pinned before a paid call")
+        request: dict[str, object] = {
+            "model": model,
+            "temperature": settings.llm_temperature,
+            "max_tokens": settings.llm_max_output_tokens,
+            "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
+        }
+        if self._json_mode:
+            # Guarantees a syntactically valid JSON object; the schema itself is stated in the prompt.
+            request["response_format"] = {"type": "json_object"}
+        if self._seed is not None:
+            request["seed"] = self._seed
+        result = self._client.chat.completions.create(**request)
+        snapshot = self._cheap_snapshot if cheap else self._snapshot
+        reported = _verified_model(getattr(result, "model", None), model, snapshot)
         choice = result.choices[0]
         text = choice.message.content
         if not isinstance(text, str):
@@ -178,49 +249,114 @@ class OpenAIProvider:
             text=text,
             prompt_tokens=prompt_tokens,
             completion_tokens=completion_tokens,
-            model=self.model,
-            cost_inr=_priced_cost(self._pricing, prompt_tokens, completion_tokens, self.model),
+            model=reported,
+            cost_inr=_priced_cost(pricing, prompt_tokens, completion_tokens, model),
         )
 
 
 def build_provider() -> Provider:
-    """Select a configured generator, falling back to rules when hosted access is absent."""
+    """Select the generator from settings; 'auto' prefers a configured hosted provider, else offline."""
     if settings.llm_provider == "offline":
         return OfflineProvider()
     if settings.llm_provider == "anthropic":
-        return _hosted_generator()
-    if importlib.util.find_spec("anthropic") is None or not settings.anthropic_api_key.get_secret_value():
-        return OfflineProvider()
-    return _hosted_generator()
+        return _anthropic_generator()
+    if settings.llm_provider == "openai":
+        return _openai_generator()
+    if importlib.util.find_spec("anthropic") is not None and settings.anthropic_api_key.get_secret_value():
+        return _anthropic_generator()
+    if importlib.util.find_spec("openai") is not None and settings.openai_api_key.get_secret_value():
+        return _openai_generator()
+    return OfflineProvider()
 
 
 def configured_pricing(model: str) -> TokenPricing:
     """Refuse fabricated rates so every paid experiment has explicit, fingerprinted cost inputs."""
     rates = settings.token_pricing.get(model)
     if rates is None or any(not math.isfinite(value) or value < 0 for value in rates) or settings.usd_to_inr is None:
-        raise RuntimeError(f"NIDAN_TOKEN_PRICING must contain approved nonnegative rates for {model}")
+        raise RuntimeError(
+            f"NIDAN_TOKEN_PRICING must contain approved nonnegative rates for {model}, and NIDAN_USD_TO_INR must be set"
+        )
     return TokenPricing(rates[0], rates[1], settings.usd_to_inr)
 
 
+def model_route(model: str, version: str, *, label: str) -> ModelRoute:
+    """Resolve what to request, the snapshot replies must report, and the price to charge.
+
+    A pinned run needs a dated snapshot. An unpinned run is allowed only with an explicit testing
+    switch (allow_unpinned_model), which is part of the fingerprint, so such runs stay identifiable.
+    Pricing is looked up by the snapshot when pinned, otherwise by the requested name.
+    """
+    snapshot = version or None
+    if snapshot is None and not settings.allow_unpinned_model:
+        raise ValueError(
+            f"{label} must be pinned to a dated snapshot: set its _VERSION setting "
+            "(e.g. gpt-4o-mini-2024-07-18), or NIDAN_ALLOW_UNPINNED_MODEL=true for testing only"
+        )
+    if snapshot is not None and not _DATED.search(snapshot):
+        raise ValueError(f"{label} version must be a dated snapshot, got {snapshot!r}")
+    return ModelRoute(request=model, snapshot=snapshot, pricing=configured_pricing(snapshot or model))
+
+
 def build_judge_provider() -> Provider | None:
-    """Keep no-key runs free while refusing an explicitly requested but unconfigured judge."""
-    if not settings.openai_api_key.get_secret_value():
+    """Keep no-key runs free while refusing an explicitly requested but unconfigured judge.
+
+    With judge_provider 'auto', a judge is used only when both a key and a judge model are set;
+    the generator may share the OpenAI key, which alone must not switch a judge on.
+    """
+    configured = settings.openai_api_key.get_secret_value() and settings.judge_deployment
+    if not configured:
         if settings.judge_provider == "openai":
-            raise RuntimeError("NIDAN_OPENAI_API_KEY is required for the selected judge")
+            missing = "NIDAN_OPENAI_API_KEY" if not settings.openai_api_key.get_secret_value() else "deployment"
+            raise RuntimeError(f"the selected judge is not configured: missing {missing}")
         return None
-    if not re.search(r"\d{4}-\d{2}-\d{2}", settings.judge_deployment):
-        raise ValueError("judge_deployment must be a dated model version")
-    return OpenAIProvider(pricing=configured_pricing(settings.judge_deployment))
+    route = model_route(settings.judge_deployment, settings.judge_model_version or settings.judge_deployment,
+                        label="judge model")
+    return OpenAIProvider(model=route.request, pricing=route.pricing, snapshot=route.snapshot, json_mode=True)
 
 
-def _hosted_generator() -> Provider:
-    for model in (settings.llm_model_version, settings.llm_model_cheap_version):
-        if not re.search(r"(?:\d{4}-\d{2}-\d{2}|\d{8})", model):
-            raise ValueError("both generator models must be pinned to dated versions")
+def _anthropic_generator() -> Provider:
+    main, cheap = _generator_routes()
     return AnthropicProvider(
-        pricing=configured_pricing(settings.llm_model_version),
-        cheap_pricing=configured_pricing(settings.llm_model_cheap_version),
+        model=main.request,
+        cheap_model=cheap.request,
+        pricing=main.pricing,
+        cheap_pricing=cheap.pricing,
+        snapshot=main.snapshot,
+        cheap_snapshot=cheap.snapshot,
     )
+
+
+def _openai_generator() -> Provider:
+    main, cheap = _generator_routes()
+    return OpenAIProvider(
+        model=main.request,
+        cheap_model=cheap.request,
+        pricing=main.pricing,
+        cheap_pricing=cheap.pricing,
+        snapshot=main.snapshot,
+        cheap_snapshot=cheap.snapshot,
+        json_mode=settings.llm_json_mode,
+        seed=settings.llm_seed,
+    )
+
+
+def _generator_routes() -> tuple[ModelRoute, ModelRoute]:
+    """The planner (cheap) route defaults to the main model when no separate cheap model is set."""
+    main = model_route(settings.llm_model, settings.llm_model_version, label="generator model")
+    if not settings.llm_model_cheap:
+        return main, main
+    cheap = model_route(settings.llm_model_cheap, settings.llm_model_cheap_version, label="cheap model")
+    return main, cheap
+
+
+def _verified_model(reported: object, requested: str, snapshot: str | None) -> str:
+    """Return the model a reply reports, failing if it is not the pinned snapshot."""
+    actual = reported if isinstance(reported, str) and reported else requested
+    if snapshot is not None and actual != snapshot:
+        raise ModelVersionMismatchError(
+            f"reply came from {actual!r} but this run is pinned to {snapshot!r}; refusing to mix models"
+        )
+    return actual
 
 
 class MeteredProvider:
@@ -233,12 +369,14 @@ class MeteredProvider:
         self.prompt_tokens = 0
         self.completion_tokens = 0
         self.cost_inr = 0.0
+        self.models: set[str] = set()
 
     def complete(self, system: str, user: str, *, cheap: bool = False) -> LLMResponse:
         response = self.provider.complete(system, user, cheap=cheap)
         self.prompt_tokens += response.prompt_tokens
         self.completion_tokens += response.completion_tokens
         self.cost_inr += response.cost_inr
+        self.models.add(response.model)
         return response
 
 
