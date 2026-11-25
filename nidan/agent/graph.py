@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import json
 import operator
 import threading
 import time
+import re
 import uuid
 from collections import Counter, defaultdict
 from collections.abc import Callable, Mapping, Sequence
@@ -76,34 +78,259 @@ class InvestigationTelemetry:
 telemetry = InvestigationTelemetry()
 
 
-def export_span(span: Mapping[str, object], *, transport: httpx.BaseTransport | None = None) -> None:
-    """Use OTLP HTTP/JSON with httpx because an additional telemetry SDK is outside the closed stack.
+def langfuse_configured() -> bool:
+    """Tracing is on only when an endpoint and both keys are set; otherwise nothing is recorded or sent."""
+    return bool(
+        settings.langfuse_endpoint
+        and settings.langfuse_public_key.get_secret_value()
+        and settings.langfuse_secret_key.get_secret_value()
+    )
 
-    Trace payloads include usage and INR cost metadata, never prompts or backend credentials.
-    Export failure cannot alter a verdict; Langfuse deployment is an external prerequisite.
+
+def export_spans(spans: Sequence[Mapping[str, object]], *, transport: httpx.BaseTransport | None = None) -> bool:
+    """Send one investigation's spans to Langfuse as OTLP/HTTP JSON in a single request.
+
+    httpx is used rather than an OpenTelemetry or Langfuse SDK because the dependency stack is closed.
+    Export never raises: a tracing outage must not change a verdict, so a failure is logged with the
+    HTTP status or error type only (never the payload, which may hold captured content).
     """
-    if not settings.langfuse_endpoint:
-        return
+    if not spans or not langfuse_configured():
+        return False
+    payload = {
+        "resourceSpans": [
+            {
+                "resource": {"attributes": [_attribute("service.name", "nidan")]},
+                "scopeSpans": [{"scope": {"name": "nidan.agent"}, "spans": list(spans)}],
+            }
+        ]
+    }
     try:
-        with httpx.Client(timeout=2.0, transport=transport) as client:
+        with httpx.Client(timeout=settings.langfuse_timeout_s, transport=transport) as client:
             response = client.post(
-                settings.langfuse_endpoint.rstrip("/") + "/api/public/otel/v1/traces",
+                _otlp_traces_url(settings.langfuse_endpoint),
                 auth=(settings.langfuse_public_key.get_secret_value(), settings.langfuse_secret_key.get_secret_value()),
+                # Without this header Langfuse may delay directly ingested OTel data by up to ten minutes.
                 headers={"x-langfuse-ingestion-version": "4"},
-                json={
-                    "resourceSpans": [
-                        {
-                            "resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "nidan"}}]},
-                            "scopeSpans": [{"scope": {"name": "nidan.agent"}, "spans": [dict(span)]}],
-                        }
-                    ]
-                },
+                json=payload,
             )
-            response.raise_for_status()
-            if response.content and response.json().get("partialSuccess", {}).get("rejectedSpans", 0):
-                _LOG.warning("trace_export_rejected")
-    except (httpx.HTTPError, ValueError, AttributeError):
-        _LOG.warning("trace_export_failed")
+        if response.status_code >= 300:
+            _LOG.warning("trace_export_failed", status=response.status_code)
+            return False
+        rejected = response.json().get("partialSuccess", {}).get("rejectedSpans", 0) if response.content else 0
+        if rejected:
+            _LOG.warning("trace_export_rejected", rejected=rejected)
+            return False
+        return True
+    except (httpx.HTTPError, ValueError, AttributeError) as exc:
+        _LOG.warning("trace_export_failed", error_type=type(exc).__name__)
+        return False
+
+
+def _otlp_traces_url(endpoint: str) -> str:
+    """Accept a Langfuse base URL, its /api/public/otel base, or the full traces URL."""
+    base = endpoint.rstrip("/")
+    if base.endswith("/v1/traces"):
+        return base
+    if base.endswith("/api/public/otel"):
+        return base + "/v1/traces"
+    return base + "/api/public/otel/v1/traces"
+
+
+def _attribute(key: str, value: object) -> dict[str, object]:
+    """Encode one OTLP attribute; Langfuse reads lists as arrays and everything else by JSON type."""
+    if isinstance(value, bool):
+        encoded: dict[str, object] = {"boolValue": value}
+    elif isinstance(value, int):
+        encoded = {"intValue": str(value)}
+    elif isinstance(value, float):
+        encoded = {"doubleValue": value}
+    elif isinstance(value, (list, tuple)):
+        encoded = {"arrayValue": {"values": [{"stringValue": str(item)} for item in value]}}
+    else:
+        encoded = {"stringValue": str(value)}
+    return {"key": key, "value": encoded}
+
+
+def _span_id() -> str:
+    return uuid.uuid4().hex[:16]
+
+
+def _captured(text: object) -> str:
+    """Return content for a trace under langfuse_capture_content ('full' or 'truncated' only)."""
+    value = text if isinstance(text, str) else json.dumps(text, default=str)
+    if settings.langfuse_capture_content == "full":
+        return value
+    limit = settings.langfuse_content_chars
+    return value if len(value) <= limit else f"{value[:limit]}... [+{len(value) - limit} chars]"
+
+
+class TraceRecorder:
+    """Build one Langfuse trace per investigation: a root, its stages, LLM generations and tool calls.
+
+    Spans are collected in memory and sent once, when the case finishes or fails, instead of one
+    request per stage: a slow tracing endpoint then costs one round trip per case, and a crash still
+    sends everything recorded so far. Trace-level attributes (name, session, tags, environment,
+    version) go on every span, as Langfuse recommends for filtering.
+    """
+
+    def __init__(self, case_id: str, trace_id: str, context: Mapping[str, object] | None = None) -> None:
+        self.enabled = langfuse_configured()
+        self.case_id = case_id
+        self.trace_id = trace_id
+        self.root_id = _span_id()
+        self.started_ns = time.time_ns()
+        self.spans: list[dict[str, object]] = []
+        self.flushed = False
+        details = dict(context or {})
+        self._common = [
+            _attribute("langfuse.trace.name", case_id),
+            _attribute("langfuse.session.id", str(details.get("session_id") or "adhoc")),
+            _attribute("langfuse.environment", settings.langfuse_environment),
+            _attribute("langfuse.version", settings.prompt_version),
+        ]
+        tags = [str(tag) for tag in details.get("tags", []) if tag]
+        if tags:
+            self._common.append(_attribute("langfuse.trace.tags", tags))
+        self._trace_metadata = {str(key): value for key, value in dict(details.get("metadata") or {}).items()}
+
+    def stage(
+        self,
+        name: str,
+        started_ns: int,
+        ended_ns: int,
+        *,
+        failed: bool,
+        cost_inr: float,
+        tokens: int,
+        tool_calls: int,
+        calls: Sequence[Mapping[str, object]],
+        tools: Sequence[Mapping[str, object]],
+    ) -> None:
+        """Record one graph stage with the model calls and tool calls made inside it."""
+        if not self.enabled:
+            return
+        stage_id = _span_id()
+        self.spans.append(
+            self._span(stage_id, self.root_id, name, started_ns, ended_ns, failed, [
+                _attribute("langfuse.observation.type", "span"),
+                _attribute("langfuse.observation.metadata.cost_inr", float(cost_inr)),
+                _attribute("langfuse.observation.metadata.tokens", int(tokens)),
+                _attribute("langfuse.observation.metadata.tool_calls", int(tool_calls)),
+            ])
+        )
+        self.spans.extend(self._generation(stage_id, call) for call in calls)
+        self.spans.extend(self._tool(stage_id, tool) for tool in tools)
+
+    def flush(self, verdict: Verdict | None = None, *, failed: bool = False) -> bool:
+        """Close the root span with a case summary and send the whole trace once."""
+        if not self.enabled or self.flushed:
+            return False
+        self.flushed = True
+        attributes = [_attribute("langfuse.observation.type", "agent")]
+        attributes.extend(
+            _attribute(f"langfuse.trace.metadata.{key}", str(value)) for key, value in self._trace_metadata.items()
+        )
+        if verdict is not None:
+            summary = {
+                "abstained": "abstain" in verdict.answer.lower(),
+                "claims_drafted": len(verdict.claims),
+                "claims_verified": sum(claim.verified for claim in verdict.claims),
+                "links_accepted": len(verdict.entity_map),
+                "remediation_class": verdict.remediation.action_class if verdict.remediation else "none",
+                "remediation_blocked": any(item.severity == "block" for item in verdict.validation),
+                "retry_fired": verdict.retry_fired,
+                "cost_inr": float(verdict.cost_inr),
+            }
+            attributes.extend(
+                _attribute(f"langfuse.observation.metadata.{key}", value) for key, value in summary.items()
+            )
+            if settings.langfuse_capture_content != "none":
+                attributes.append(_attribute("langfuse.observation.output", _captured(verdict.answer)))
+        if failed:
+            attributes.append(_attribute("langfuse.observation.level", "ERROR"))
+            attributes.append(_attribute("langfuse.observation.status_message", "investigation raised an exception"))
+        self.spans.append(
+            # Named after the case: Langfuse v4 lists traces by their root observation.
+            self._span(self.root_id, None, self.case_id, self.started_ns, time.time_ns(), failed, attributes)
+        )
+        return export_spans(self.spans)
+
+    def _generation(self, parent: str, call: Mapping[str, object]) -> dict[str, object]:
+        prompt_tokens = int(call.get("prompt_tokens") or 0)
+        completion_tokens = int(call.get("completion_tokens") or 0)
+        cost_inr = float(call.get("cost_inr") or 0.0)
+        attributes = [
+            _attribute("langfuse.observation.type", "generation"),
+            _attribute("langfuse.observation.usage_details", json.dumps(
+                {"input": prompt_tokens, "output": completion_tokens, "total": prompt_tokens + completion_tokens}
+            )),
+            _attribute("gen_ai.usage.input_tokens", prompt_tokens),
+            _attribute("gen_ai.usage.output_tokens", completion_tokens),
+            _attribute("langfuse.observation.model.parameters", json.dumps(
+                {"temperature": settings.llm_temperature, "seed": settings.llm_seed,
+                 "json_mode": settings.llm_json_mode}
+            )),
+            _attribute("langfuse.observation.metadata.task", str(call.get("task"))),
+            _attribute("langfuse.observation.metadata.cheap_model", bool(call.get("cheap"))),
+            _attribute("langfuse.observation.metadata.cost_inr", cost_inr),
+        ]
+        if call.get("model"):
+            attributes.append(_attribute("langfuse.observation.model.name", str(call["model"])))
+        if settings.usd_to_inr:
+            # Langfuse reports cost in USD; the project's own metric stays in INR (metadata above).
+            usd = cost_inr / settings.usd_to_inr
+            attributes.append(_attribute("langfuse.observation.cost_details", json.dumps({"total": usd})))
+        if call.get("error"):
+            attributes.append(_attribute("langfuse.observation.level", "ERROR"))
+            attributes.append(_attribute("langfuse.observation.status_message", str(call["error"])))
+        if settings.langfuse_capture_content != "none" and "user" in call:
+            messages = [
+                {"role": "system", "content": call.get("system")},
+                {"role": "user", "content": call.get("user")},
+            ]
+            attributes.append(_attribute("langfuse.observation.input", _captured(messages)))
+            attributes.append(_attribute("langfuse.observation.output", _captured(call.get("output") or "")))
+        return self._span(
+            _span_id(), parent, f"llm.{call.get('task')}",
+            int(call["started_unix_ns"]), int(call["ended_unix_ns"]), bool(call.get("error")), attributes,
+        )
+
+    def _tool(self, parent: str, record: Mapping[str, object]) -> dict[str, object]:
+        started = int(record.get("started_unix_ns") or time.time_ns())
+        ended = started + int(float(record.get("elapsed_ms") or 0.0) * 1_000_000)
+        attributes = [
+            _attribute("langfuse.observation.type", "tool"),
+            _attribute("langfuse.observation.metadata.success", bool(record.get("success"))),
+        ]
+        if record.get("error"):
+            # Expected tool failures (wrong namespace, budget) are warnings: the agent is meant to react.
+            attributes.append(_attribute("langfuse.observation.level", "WARNING"))
+            attributes.append(_attribute("langfuse.observation.status_message", str(record["error"])))
+        return self._span(_span_id(), parent, str(record.get("tool")), started, ended, False, attributes)
+
+    def _span(
+        self,
+        span_id: str,
+        parent: str | None,
+        name: str,
+        started_ns: int,
+        ended_ns: int,
+        failed: bool,
+        attributes: Sequence[Mapping[str, object]],
+    ) -> dict[str, object]:
+        span: dict[str, object] = {
+            "traceId": self.trace_id,
+            "spanId": span_id,
+            "name": name,
+            "kind": 1,
+            "startTimeUnixNano": str(started_ns),
+            "endTimeUnixNano": str(max(ended_ns, started_ns)),
+            "status": {"code": 2 if failed else 1},
+            "attributes": [*self._common, *attributes],
+        }
+        if parent is not None:
+            span["parentSpanId"] = parent
+        return span
 
 
 class InvestigationState(TypedDict, total=False):
@@ -143,9 +370,19 @@ def build_investigation_graph(
     *,
     provider: Provider | None = None,
     knowledge_store: KnowledgeStore | None = None,
+    trace_context: Mapping[str, object] | None = None,
 ) -> Any:
-    """Create a fixture or benchmark investigation whose tools never receive scoring labels."""
-    selected_provider = MeteredProvider(provider or build_provider())
+    """Create a fixture or benchmark investigation whose tools never receive scoring labels.
+
+    trace_context (session id, tags, metadata) groups this investigation's Langfuse trace with the
+    rest of its run; it never carries ground truth.
+    """
+    tracing = langfuse_configured()
+    selected_provider = MeteredProvider(
+        provider or build_provider(),
+        record_calls=tracing,
+        capture_text=tracing and settings.langfuse_capture_content != "none",
+    )
     selected_knowledge = knowledge_store
     if settings.enable_knowledge and settings.knowledge_backend == "qdrant" and selected_knowledge is None:
         raise ValueError("knowledge_backend=qdrant requires an explicitly configured optional store")
@@ -160,7 +397,10 @@ def build_investigation_graph(
     registry = ToolRegistry(tools)
     reasoning = ReasoningNodes(selected_provider, registry)
     builder = StateGraph(InvestigationState)
-    trace_id = str(case.get("trace_id") or uuid.uuid4().hex)
+    requested_trace = str(case.get("trace_id") or "")
+    # OTLP trace ids are 32 lowercase hex characters; anything else gets a fresh id.
+    trace_id = requested_trace if re.fullmatch(r"[0-9a-f]{32}", requested_trace) else uuid.uuid4().hex
+    recorder = TraceRecorder(str(case["case_id"]), trace_id, trace_context)
 
     def traced(name: str, node: Callable[[InvestigationState], dict[str, object]]) -> Callable:
         def execute(state: InvestigationState) -> dict[str, object]:
@@ -171,7 +411,10 @@ def build_investigation_graph(
             before_tokens = selected_provider.prompt_tokens + selected_provider.completion_tokens
             before_calls = registry.call_count
             before_audit = len(registry.audit_log)
+            before_llm_calls = len(selected_provider.calls)
             error = False
+            raised = False
+            update: dict[str, object] = {}
             try:
                 update = node(state)
             except ToolError as exc:
@@ -179,6 +422,7 @@ def build_investigation_graph(
                 update = {"tool_errors": [str(exc)]}
             except Exception:
                 error = True
+                raised = True
                 raise
             finally:
                 registry.set_stage(None)
@@ -196,23 +440,20 @@ def build_investigation_graph(
                     failed=error,
                     tool_calls=registry.call_count - before_calls,
                 )
-                export_span(
-                    {
-                        "traceId": trace_id,
-                        "spanId": uuid.uuid4().hex[:16],
-                        "name": name,
-                        "kind": 1,
-                        "startTimeUnixNano": str(started_ns),
-                        "endTimeUnixNano": str(time.time_ns()),
-                        "status": {"code": 2 if error else 1},
-                        "attributes": [
-                            {"key": "langfuse.trace.name", "value": {"stringValue": str(case["case_id"])}},
-                            {"key": "langfuse.version", "value": {"stringValue": settings.prompt_version}},
-                            {"key": "langfuse.observation.metadata.cost_inr", "value": {"doubleValue": cost}},
-                            {"key": "langfuse.observation.metadata.tokens", "value": {"intValue": str(tokens)}},
-                        ],
-                    }
+                recorder.stage(
+                    name,
+                    started_ns,
+                    time.time_ns(),
+                    failed=error,
+                    cost_inr=cost,
+                    tokens=tokens,
+                    tool_calls=registry.call_count - before_calls,
+                    calls=selected_provider.calls[before_llm_calls:],
+                    tools=registry.audit_log[before_audit:],
                 )
+                if raised or name == "finalize":
+                    verdict = update.get("verdict")
+                    recorder.flush(verdict if isinstance(verdict, Verdict) else None, failed=raised)
             update["tool_usage"] = [{
                 "stage": name, "calls": registry.call_count - before_calls,
                 "node_used": registry.stage_calls(name),

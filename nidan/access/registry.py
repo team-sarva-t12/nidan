@@ -133,7 +133,10 @@ class ToolRegistry:
 
     def _record(self, name: str, started: float, success: bool, error: str | None) -> None:
         elapsed_ms = (time.perf_counter() - started) * 1000.0
+        # Wall-clock start, so a trace viewer can place the call on the investigation's timeline.
+        started_unix_ns = time.time_ns() - int(elapsed_ms * 1_000_000)
         self.audit_log.append(
-            {"tool": name, "success": success, "elapsed_ms": elapsed_ms, "error": error, "stage": self._node}
+            {"tool": name, "success": success, "elapsed_ms": elapsed_ms, "error": error, "stage": self._node,
+             "started_unix_ns": started_unix_ns}
         )
         _LOG.info("tool_call", tool=name, success=success, elapsed_ms=elapsed_ms, error=error)

@@ -82,6 +82,17 @@ NIDAN_CACHE_ENABLED=false NIDAN_DATA_SOURCE=rcaeval NIDAN_BENCHMARK_PARTITION=de
 Each run record lists `models_used`, per-case `reasoning_errors` (malformed replies) and per-stage tokens and
 cost. Tests never read `.env` and never call a model.
 
+## Tracing (Langfuse)
+
+Set `NIDAN_LANGFUSE_ENDPOINT`, `NIDAN_LANGFUSE_PUBLIC_KEY` and `NIDAN_LANGFUSE_SECRET_KEY` in `.env` and every
+investigation is sent to Langfuse as one trace: the case at the root, one span per graph stage, and under each stage
+its LLM calls (model, tokens, cost in USD) and tool calls. Each evaluation run is one Langfuse session named after
+`--name`, tagged with the run name, data source and provider, and carrying the arm's settings as metadata.
+
+By default no prompt or reply text is sent (`NIDAN_LANGFUSE_CAPTURE_CONTENT=none`); set `truncated` or `full` to
+include it. Traces are sent once per case over OpenTelemetry (OTLP/HTTP), and an export failure is logged but never
+changes a result. Tests never send traces.
+
 ## Benchmark data (RCAEval)
 
 The RCAEval telemetry (about 1.8 GB) is **not stored in git**: several files exceed GitHub's 100 MB limit.

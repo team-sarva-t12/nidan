@@ -109,9 +109,16 @@ class Settings(BaseSettings):
     langfuse_endpoint: str = ""
     langfuse_public_key: SecretStr = Field(default=SecretStr(""), exclude=True)
     langfuse_secret_key: SecretStr = Field(default=SecretStr(""), exclude=True)
+    # What a Langfuse trace may contain besides metadata (timings, tokens, cost, models, outcomes):
+    # 'none' sends no prompt or reply text (baseline: never log a full prompt body); 'truncated' sends
+    # the first langfuse_content_chars of each; 'full' sends everything and is a deliberate exception.
+    langfuse_capture_content: Literal["none", "truncated", "full"] = "none"
+    langfuse_content_chars: int = Field(default=2000, ge=100)
+    langfuse_timeout_s: float = Field(default=10.0, gt=0, allow_inf_nan=False)
+    langfuse_environment: str = "development"
     grafana_admin_password: SecretStr = Field(default=SecretStr(""), exclude=True)
 
-    @field_validator("openai_base_url", "anthropic_base_url")
+    @field_validator("openai_base_url", "anthropic_base_url", "langfuse_endpoint")
     @classmethod
     def _validate_base_url(cls, value: str) -> str:
         """Fail at startup on a malformed endpoint rather than on the first paid call of a long run."""
