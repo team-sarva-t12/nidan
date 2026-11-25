@@ -120,6 +120,30 @@ NIDAN_LLM_PROVIDER=offline python -m uvicorn nidan.api.main:app --host 127.0.0.1
 Open <http://127.0.0.1:8000/>. The endpoints are `/health`, `/cases`, `POST /investigate`, `POST /investigate/live`,
 `POST /alert` and `/metrics`. `docker/docker-compose.yml` runs the API with Prometheus and Grafana.
 
+### Direct Grafana Cloud Prometheus remote-write
+
+Set these in the uncommitted `nidan/.env` file:
+
+```dotenv
+NIDAN_PROMETHEUS_REMOTE_WRITE_URL=https://prometheus-prod-XX-prod-XX.grafana.net/api/prom/push
+NIDAN_PROMETHEUS_REMOTE_WRITE_USERNAME=<Grafana Cloud stack or instance ID>
+NIDAN_PROMETHEUS_REMOTE_WRITE_TOKEN=<Grafana Cloud metrics publisher token>
+```
+
+Upload one wide-format CSV or recursively upload every `metrics.csv` beneath a directory:
+
+```bash
+python -m nidan.data.prometheus_remote_write --path data/RE3-OB --namespace RE3-OB --shift-to-now
+python -m nidan.data.prometheus_remote_write --path data/RE3-OB/adservice_f3/1/metrics.csv --namespace RE3-OB
+```
+
+The legacy `--csv` option remains available as an alias for `--path`. Directory uploads find nested files named
+`metrics.csv`, add a `source` label containing each file's relative directory, and batch 5,000 samples. With
+`--shift-to-now`, all discovered files share one timeline and the latest sample ends at the current time. Each batch is
+Snappy-compressed and sent to Grafana Cloud's `/api/prom/push` endpoint using HTTP Basic authentication. The file
+discovery helper is source-agnostic so future log and trace ingestion can reuse traversal without coupling those formats
+to the Prometheus transport. In Grafana Cloud, query `rcaeval_*` in the managed Prometheus data source.
+
 ## Repository layout
 
 ```text
