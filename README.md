@@ -111,6 +111,41 @@ NIDAN_BENCHMARK_PARTITION=evaluation \
 
 Use `NIDAN_BENCHMARK_PARTITION=development` for tuning. Never tune on the evaluation partition.
 
+### Publish RCAEval traces to Grafana Tempo
+
+The importer converts RCAEval `traces.csv` files to OTLP/HTTP JSON and sends batches to Tempo. Pass a CSV file to
+import one file, or a directory to recursively import every `traces.csv` beneath it. It uses each row's `serviceName`
+as `service.name`, preserves trace/span/parent IDs, and interprets `startTime` and `duration` as microseconds (falling
+back to `startTimeMillis` for the start time). By default it applies an independent offset to each trace so its latest
+span ends at import time while preserving timing within that trace; pass `--preserve-timestamps` to keep source times.
+It requires only the existing `httpx` dependency.
+
+Put the Grafana Cloud OTLP endpoint and freshly rotated authorization header in the local `.env` file. The settings
+model recognizes these OTEL keys, excludes them from evaluation fingerprints, and keeps the header secret. `.env` is
+git-ignored. Use the OTLP base URL from Grafana Cloud as-is; do not include Markdown brackets or quotes copied from a
+formatted link. Keep the authorization value secret.
+
+Add these entries to `.env`:
+
+```dotenv
+OTEL_EXPORTER_OTLP_ENDPOINT=https://otlp-gateway-prod-ap-south-1.grafana.net/otlp
+OTEL_EXPORTER_OTLP_HEADERS=Authorization=Basic <base64-encoded-instance-id-and-rotated-token>
+```
+
+The importer reads these values from `.env`; process environment variables take precedence. Validate every
+`traces.csv` under `data\rcaeval` without sending any data:
+
+```powershell
+python scripts\import_traces_to_tempo.py "data\rcaeval" --dry-run
+
+# Publish once validation succeeds; `.env` supplies the endpoint and auth.
+python scripts\import_traces_to_tempo.py "data\rcaeval"
+```
+
+The importer sends OTLP/HTTP JSON to `<OTEL_EXPORTER_OTLP_ENDPOINT>/v1/traces`; it does not use
+`OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf`. In Grafana Explore, select the Tempo datasource and set the time range to
+the trace timestamps in the CSV. Then configure Nidan's separate Tempo MCP endpoint for read-only access.
+
 ## Trace viewer
 
 ```bash
