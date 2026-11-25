@@ -95,6 +95,22 @@ class Settings(BaseSettings):
     mcp_headers: dict[str, dict[str, SecretStr]] = Field(default_factory=dict, exclude=True)
     mcp_tool_names: dict[str, str] = Field(default_factory=dict)
     mcp_tool_arguments: dict[str, dict[str, str]] = Field(default_factory=dict)
+    # Importer transport settings are operational only and must never affect evaluation fingerprints.
+    otel_exporter_otlp_endpoint: str = Field(
+        default="",
+        exclude=True,
+        validation_alias="OTEL_EXPORTER_OTLP_ENDPOINT",
+    )
+    otel_exporter_otlp_traces_endpoint: str = Field(
+        default="",
+        exclude=True,
+        validation_alias="OTEL_EXPORTER_OTLP_TRACES_ENDPOINT",
+    )
+    otel_exporter_otlp_headers: SecretStr = Field(
+        default=SecretStr(""),
+        exclude=True,
+        validation_alias="OTEL_EXPORTER_OTLP_HEADERS",
+    )
     mcp_protocol_version: str = "2025-03-26"
     mcp_timeout_s: float = Field(default=15.0, gt=0, allow_inf_nan=False)
     mcp_max_response_bytes: int = Field(default=2_000_000, gt=0)
