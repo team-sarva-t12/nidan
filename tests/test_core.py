@@ -321,6 +321,46 @@ def test_claimed_numbers_match_evidence_at_the_claimed_precision() -> None:
     assert [claim.verified for claim in result] == [True, False]
 
 
+def test_times_of_day_are_checked_as_times_not_as_numbers() -> None:
+    """Found in the first real-model run: true claims quoting '00:16' were rejected as numbers 00 and 16.
+
+    A time of day must match a cited timestamp's time; a different time must still be rejected.
+    """
+    observations = [_ledger_pool_anomaly()]  # onset 2026-01-01T00:16:00+00:00
+    claims = [
+        Claim(text="ledger pool_wait_ms rose at 00:16", evidence_ids=["a-ledger"]),
+        Claim(text="ledger pool_wait_ms rose at 00:16:00Z", evidence_ids=["a-ledger"]),
+        Claim(text="ledger pool_wait_ms rose starting at 2026-01-01T00:16:00Z", evidence_ids=["a-ledger"]),
+        Claim(text="ledger pool_wait_ms rose at 00:17", evidence_ids=["a-ledger"]),
+        Claim(text="ledger pool_wait_ms rose starting at 2026-01-01T00:17:00Z", evidence_ids=["a-ledger"]),
+    ]
+
+    result = verify_claims(claims, observations)
+
+    assert [claim.verified for claim in result] == [True, True, True, False, False]
+    assert "00:17" in result[3].verification_note
+
+
+def test_datetime_values_in_payloads_count_as_evidence() -> None:
+    """Fixture log, metric and impact records hold datetime objects, not strings.
+
+    The evidence walker skipped them, so a true time quoted from a log line could never verify.
+    """
+    start = datetime(2026, 1, 1, 0, 16, tzinfo=UTC)
+    logs = Observation(
+        observation_id="l1", kind="logs", source="splunk", service="unknown", summary="3 templated log records",
+        payload={"backend_id": "app:177627:prod",
+                 "records": [{"timestamp": start + timedelta(seconds=step), "severity": "error",
+                              "template": "PoolAcquireTimeout: connection pool exhausted"} for step in range(3)]},
+    )
+    claims = [
+        Claim(text="app:177627:prod logged PoolAcquireTimeout between 00:16:00Z and 00:16:02Z", evidence_ids=["l1"]),
+        Claim(text="app:177627:prod logged PoolAcquireTimeout at 00:18", evidence_ids=["l1"]),
+    ]
+
+    assert [claim.verified for claim in verify_claims(claims, [logs])] == [True, False]
+
+
 def test_correct_causal_and_impact_claims_still_verify() -> None:
     """Hardening must not reject what the evidence actually shows."""
     topology = Observation(observation_id="t", kind="topology", source="tempo", service="checkout", summary="edge",

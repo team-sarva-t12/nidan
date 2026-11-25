@@ -68,8 +68,9 @@ cp .env.example .env        # then edit .env (never commit it)
 | `NIDAN_LLM_PROVIDER` | `offline` (free, rule-based), `openai` (OpenAI or any OpenAI-compatible endpoint), `anthropic`, or `auto` |
 | `NIDAN_OPENAI_BASE_URL` | Optional OpenAI-compatible endpoint (e.g. a course proxy); empty = api.openai.com |
 | `NIDAN_LLM_MODEL` | The model name to **request** (may be an alias such as `gpt-4o-mini`) |
-| `NIDAN_LLM_MODEL_VERSION` | The dated snapshot every reply must **report**; a reply from any other snapshot fails the case |
+| `NIDAN_LLM_MODEL_VERSION` | The exact model id every reply must **report** (e.g. `gpt-4o-mini-2024-07-18`, `claude-sonnet-5-5`); any other reply fails the case |
 | `NIDAN_TOKEN_PRICING`, `NIDAN_USD_TO_INR` | Per-million-token USD prices per snapshot and a fixed FX rate; hosted runs refuse to start without them |
+| `NIDAN_LLM_EFFORT`, `NIDAN_LLM_THINKING` | Claude only: effort level and thinking mode (Claude models take no temperature) |
 | `NIDAN_PROMPT_COMPACT` | Shorten observations in prompts (logs grouped, metric series sampled); full evidence is still verified |
 
 Smoke test against the configured model (fixtures, then five development benchmark cases):

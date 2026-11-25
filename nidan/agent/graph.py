@@ -267,8 +267,10 @@ class TraceRecorder:
             _attribute("gen_ai.usage.input_tokens", prompt_tokens),
             _attribute("gen_ai.usage.output_tokens", completion_tokens),
             _attribute("langfuse.observation.model.parameters", json.dumps(
-                {"temperature": settings.llm_temperature, "seed": settings.llm_seed,
-                 "json_mode": settings.llm_json_mode}
+                # Provider-specific: OpenAI uses temperature/seed/json_mode, Claude uses effort/thinking.
+                {"provider": settings.llm_provider, "temperature": settings.llm_temperature,
+                 "seed": settings.llm_seed, "json_mode": settings.llm_json_mode,
+                 "effort": settings.llm_effort or "model-default", "thinking": settings.llm_thinking}
             )),
             _attribute("langfuse.observation.metadata.task", str(call.get("task"))),
             _attribute("langfuse.observation.metadata.cheap_model", bool(call.get("cheap"))),

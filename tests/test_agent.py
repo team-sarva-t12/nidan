@@ -361,7 +361,9 @@ def test_llm_extracts_json_and_anthropic_routes_cheap_calls_with_cost() -> None:
     assert response.prompt_tokens == 10
     assert response.completion_tokens == 5
     assert response.cost_inr == pytest.approx(0.0028)
-    assert messages.request["temperature"] == 0.0
+    # Current Claude models reject sampling parameters; thinking/effort are sent only when configured.
+    assert not {"temperature", "top_p", "top_k", "thinking", "output_config"} & set(messages.request)
+    assert messages.request["max_tokens"] == 16000
     assert extract_json_object('prefix {"key": {"value": 2}} suffix') == {"key": {"value": 2}}
 
 
@@ -1222,11 +1224,11 @@ def test_runner_judges_only_sampled_cases_without_replacing_deterministic_metric
     assert record["metrics"]["groundedness"] == 1 and record["metrics"]["mean_cost_inr"] == 0
 
 
-def test_hosted_configuration_requires_dated_versions_prices_and_keys(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_hosted_configuration_requires_pinned_versions_prices_and_keys(monkeypatch: pytest.MonkeyPatch) -> None:
     from nidan.agent import llm
 
     monkeypatch.setattr(llm, "settings", Settings(_env_file=None, llm_provider="anthropic"))
-    with pytest.raises(ValueError, match="dated"):
+    with pytest.raises(ValueError, match="must be pinned"):
         llm.build_provider()
     monkeypatch.setattr(llm, "settings", Settings(_env_file=None, judge_provider="openai"))
     with pytest.raises(RuntimeError, match="API_KEY"):
@@ -1331,7 +1333,7 @@ def test_unpinned_generator_needs_the_explicit_testing_switch(monkeypatch: pytes
     _fake_openai(monkeypatch, reported_model="gpt-4o-mini-2025-01-01")
     unpinned = {**_GL_SETTINGS, "llm_model_version": "", "token_pricing": {"gpt-4o-mini": (0.15, 0.60)}}
     monkeypatch.setattr(llm, "settings", Settings(_env_file=None, **unpinned))
-    with pytest.raises(ValueError, match="dated snapshot"):
+    with pytest.raises(ValueError, match="must be pinned"):
         llm.build_provider()
 
     monkeypatch.setattr(llm, "settings", Settings(_env_file=None, **unpinned, allow_unpinned_model=True))
@@ -1375,6 +1377,113 @@ def test_anthropic_reply_from_another_snapshot_is_refused() -> None:
 def test_invalid_endpoint_url_fails_at_startup() -> None:
     with pytest.raises(ValueError, match="https://"):
         Settings(_env_file=None, openai_base_url="proxy.example.com/v1")
+
+
+_CLAUDE_SETTINGS = {
+    "llm_provider": "anthropic",
+    "llm_model": "claude-sonnet-5-5",
+    "llm_model_version": "claude-sonnet-5-5",
+    "anthropic_api_key": "sk-ant-test-not-real",
+    "token_pricing": {"claude-sonnet-5-5": (2.0, 10.0)},
+    "usd_to_inr": 88.0,
+    "llm_effort": "medium",
+}
+
+
+def _fake_anthropic(monkeypatch: pytest.MonkeyPatch, reply_model: str = "claude-sonnet-5-5",
+                    stop_reason: str = "end_turn") -> dict:
+    """Install a fake 'anthropic' module so the Claude provider is tested with no network and no key."""
+    import sys
+
+    seen: dict[str, object] = {}
+
+    class FakeAnthropic:
+        def __init__(self, **kwargs: object) -> None:
+            seen["client"] = kwargs
+            self.messages = SimpleNamespace(create=self._create)
+
+        def _create(self, **kwargs: object) -> object:
+            seen["request"] = kwargs
+            return SimpleNamespace(
+                model=reply_model,
+                stop_reason=stop_reason,
+                content=[
+                    SimpleNamespace(type="thinking", thinking="", signature="sig"),
+                    SimpleNamespace(type="text", text='{"hypotheses": []}'),
+                ],
+                usage=SimpleNamespace(input_tokens=1_000_000, output_tokens=100_000),
+            )
+
+    monkeypatch.setitem(sys.modules, "anthropic", SimpleNamespace(Anthropic=FakeAnthropic))
+    return seen
+
+
+def test_claude_generator_is_wired_from_settings_without_sampling_parameters(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Exact model id pins without a date; effort goes in output_config; no temperature is ever sent."""
+    from nidan.agent import llm
+
+    seen = _fake_anthropic(monkeypatch)
+    monkeypatch.setattr(llm, "settings", Settings(_env_file=None, **_CLAUDE_SETTINGS))
+
+    provider = llm.build_provider()
+    response = provider.complete("Reply with JSON.", '{"task": "hypothesise"}')
+
+    assert provider.family == "claude"
+    assert seen["client"]["api_key"] == "sk-ant-test-not-real"
+    request = seen["request"]
+    assert request["model"] == "claude-sonnet-5-5"
+    assert request["output_config"] == {"effort": "medium"}
+    assert request["max_tokens"] == 16000
+    assert not {"temperature", "top_p", "top_k", "thinking"} & set(request)
+    assert response.text == '{"hypotheses": []}', "thinking blocks must not leak into the answer text"
+    assert response.model == "claude-sonnet-5-5"
+    assert response.cost_inr == pytest.approx((2.0 * 1.0 + 10.0 * 0.1) * 88.0)
+
+
+@pytest.mark.parametrize(
+    ("model", "mode", "expected"),
+    [
+        ("claude-sonnet-5-5", "off", {"type": "between_tools"}),
+        ("claude-haiku-5-5", "off", {"type": "disabled"}),
+        ("claude-sonnet-5-5", "adaptive", {"type": "adaptive"}),
+        ("claude-sonnet-5-5", "default", None),
+    ],
+)
+def test_thinking_setting_maps_to_what_each_claude_model_accepts(
+    monkeypatch: pytest.MonkeyPatch, model: str, mode: str, expected: dict | None
+) -> None:
+    from nidan.agent import llm
+
+    seen = _fake_anthropic(monkeypatch, reply_model=model)
+    overrides = {**_CLAUDE_SETTINGS, "llm_model": model, "llm_model_version": model, "llm_thinking": mode,
+                 "token_pricing": {model: (1.0, 1.0)}}
+    monkeypatch.setattr(llm, "settings", Settings(_env_file=None, **overrides))
+
+    llm.build_provider().complete("system", '{"task": "propagate"}')
+
+    assert seen["request"].get("thinking") == expected
+
+
+def test_claude_reply_from_another_model_fails_the_pin(monkeypatch: pytest.MonkeyPatch) -> None:
+    from nidan.agent import llm
+
+    _fake_anthropic(monkeypatch, reply_model="claude-sonnet-5")
+    monkeypatch.setattr(llm, "settings", Settings(_env_file=None, **_CLAUDE_SETTINGS))
+
+    with pytest.raises(llm.ModelVersionMismatchError, match="pinned to 'claude-sonnet-5-5'"):
+        llm.build_provider().complete("system", "{}")
+
+
+def test_truncated_claude_reply_is_returned_not_raised(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A max_tokens stop is logged by reason; the reasoning node then degrades on the partial reply."""
+    from nidan.agent import llm
+
+    _fake_anthropic(monkeypatch, stop_reason="max_tokens")
+    monkeypatch.setattr(llm, "settings", Settings(_env_file=None, **_CLAUDE_SETTINGS))
+
+    assert llm.build_provider().complete("system", "{}").text == '{"hypotheses": []}'
 
 
 def test_alert_normalization_and_deduplication_expiry(monkeypatch: pytest.MonkeyPatch) -> None:
