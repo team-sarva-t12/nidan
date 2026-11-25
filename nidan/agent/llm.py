@@ -22,7 +22,6 @@ from nidan.config.settings import settings
 
 _LOG = structlog.get_logger(__name__)
 _JSON_START = re.compile(r"\{", re.MULTILINE)
-_DATED = re.compile(r"(?:\d{4}-\d{2}-\d{2}|\d{8})")
 # Every reasoning request is compact JSON with a "task" field; reading it names the trace generation.
 _TASK_FIELD = re.compile(r'"task":\s*"([a-z_]+)"')
 
@@ -149,16 +148,33 @@ class AnthropicProvider:
             raise RuntimeError("pricing for the selected cheap Anthropic model must be pinned before a paid run")
         model = self.cheap_model if cheap else self.model
         pricing = self._cheap_pricing if cheap else self._pricing
-        result = self._client.messages.create(
-            model=model,
-            max_tokens=settings.llm_max_output_tokens,
-            temperature=settings.llm_temperature,
-            system=system,
-            messages=[{"role": "user", "content": user}],
-        )
+        # No temperature/top_p/top_k: current Claude models reject sampling parameters (API version
+        # 2026-10-21 rejects them on every model). Determinism comes from the pinned model plus fixed
+        # effort and thinking settings, all of which are in the ablation fingerprint.
+        request: dict[str, object] = {
+            "model": model,
+            "max_tokens": settings.llm_max_output_tokens,
+            "system": system,
+            "messages": [{"role": "user", "content": user}],
+        }
+        thinking = _anthropic_thinking(model)
+        if thinking is not None:
+            request["thinking"] = thinking
+        if settings.llm_effort:
+            request["output_config"] = {"effort": settings.llm_effort}
+        result = self._client.messages.create(**request)
         snapshot = self._cheap_snapshot if cheap else self._snapshot
         reported = _verified_model(getattr(result, "model", None), model, snapshot)
-        text = "".join(str(block.text) for block in result.content if hasattr(block, "text"))
+        stop_reason = getattr(result, "stop_reason", None)
+        if stop_reason in {"max_tokens", "refusal"}:
+            # Logged by reason only (never content); the reasoning node then records the unusable reply.
+            _LOG.warning("model_reply_incomplete", model=model, stop_reason=stop_reason)
+        # Read only text blocks: thinking models return thinking blocks first, whose text is not the answer.
+        text = "".join(
+            str(block.text)
+            for block in result.content
+            if getattr(block, "type", "text") == "text" and hasattr(block, "text")
+        )
         prompt_tokens = int(result.usage.input_tokens)
         completion_tokens = int(result.usage.output_tokens)
         return LLMResponse(
@@ -285,18 +301,19 @@ def configured_pricing(model: str) -> TokenPricing:
 def model_route(model: str, version: str, *, label: str) -> ModelRoute:
     """Resolve what to request, the snapshot replies must report, and the price to charge.
 
-    A pinned run needs a dated snapshot. An unpinned run is allowed only with an explicit testing
-    switch (allow_unpinned_model), which is part of the fingerprint, so such runs stay identifiable.
-    Pricing is looked up by the snapshot when pinned, otherwise by the requested name.
+    A pinned run names the exact model id every reply must report. That id need not contain a date:
+    Anthropic's current ids (e.g. claude-sonnet-5-5) are fixed versions without one. The guarantee is
+    the per-reply check in _verified_model, so pinning a moving alias fails on the first reply rather
+    than passing silently. An unpinned run needs the explicit testing switch (allow_unpinned_model),
+    which is part of the fingerprint, so such runs stay identifiable. Pricing is looked up by the
+    pinned id when set, otherwise by the requested name.
     """
     snapshot = version or None
     if snapshot is None and not settings.allow_unpinned_model:
         raise ValueError(
-            f"{label} must be pinned to a dated snapshot: set its _VERSION setting "
-            "(e.g. gpt-4o-mini-2024-07-18), or NIDAN_ALLOW_UNPINNED_MODEL=true for testing only"
+            f"{label} must be pinned: set its _VERSION setting to the exact model id replies report "
+            "(e.g. gpt-4o-mini-2024-07-18 or claude-sonnet-5-5), or NIDAN_ALLOW_UNPINNED_MODEL=true for testing"
         )
-    if snapshot is not None and not _DATED.search(snapshot):
-        raise ValueError(f"{label} version must be a dated snapshot, got {snapshot!r}")
     return ModelRoute(request=model, snapshot=snapshot, pricing=configured_pricing(snapshot or model))
 
 
@@ -350,6 +367,21 @@ def _generator_routes() -> tuple[ModelRoute, ModelRoute]:
         return main, main
     cheap = model_route(settings.llm_model_cheap, settings.llm_model_cheap_version, label="cheap model")
     return main, cheap
+
+
+def _anthropic_thinking(model: str) -> dict[str, str] | None:
+    """Translate llm_thinking into the request field the given Claude model accepts.
+
+    'default' sends nothing, so the model uses its own default (adaptive thinking on current models).
+    'off' differs by model: Claude Sonnet 5.5 rejects {"type": "disabled"} and turns thinking off with
+    {"type": "between_tools"}, which no other model accepts. Models that cannot turn thinking off at
+    all (e.g. Claude Opus 5.5) reject either form, and that 400 surfaces as a failed case, not silently.
+    """
+    if settings.llm_thinking == "adaptive":
+        return {"type": "adaptive"}
+    if settings.llm_thinking == "off":
+        return {"type": "between_tools"} if model.startswith("claude-sonnet-5-5") else {"type": "disabled"}
+    return None
 
 
 def _verified_model(reported: object, requested: str, snapshot: str | None) -> str:

@@ -26,7 +26,7 @@ class Settings(BaseSettings):
 
     # Generator selection. 'openai' means any OpenAI-compatible endpoint (OpenAI itself, or a proxy via
     # openai_base_url). The model fields mean: llm_model is what is REQUESTED; llm_model_version is the
-    # dated snapshot every reply must REPORT. That split pins the model even on endpoints that accept
+    # exact model id (snapshot) every reply must REPORT. That split pins the model even on endpoints that accept
     # only an alias, and a reply from any other snapshot fails the case instead of mixing models.
     llm_provider: Literal["auto", "anthropic", "openai", "offline"] = "auto"
     llm_model: str = "claude-sonnet"
@@ -38,7 +38,15 @@ class Settings(BaseSettings):
     llm_temperature: float = Field(default=0.0, ge=0.0, le=0.0)
     llm_seed: int | None = 0  # sent where supported (OpenAI); another determinism aid beside temperature 0
     llm_json_mode: bool = True  # ask the endpoint for a guaranteed JSON object where supported
-    llm_max_output_tokens: int = Field(default=4096, gt=0)
+    # Room for the reply AND any model thinking, which counts toward this cap on Claude models; at 4096 a
+    # thinking model could be cut off mid-JSON. 16000 keeps non-streaming calls under SDK timeouts.
+    llm_max_output_tokens: int = Field(default=16000, gt=0)
+    # Anthropic controls (ignored by OpenAI-compatible endpoints). Current Claude models accept no sampling
+    # parameters, so effort and thinking are the reproducibility and cost levers instead of temperature.
+    # '' = the model's own default effort. llm_thinking 'off' sends the model's lowest setting
+    # (between_tools on Claude Sonnet 5.5, disabled elsewhere); some models reject turning it off.
+    llm_effort: Literal["", "low", "medium", "high", "xhigh", "max"] = ""
+    llm_thinking: Literal["default", "adaptive", "off"] = "default"
     llm_timeout_s: float = Field(default=120.0, gt=0, allow_inf_nan=False)
     llm_max_retries: int = Field(default=2, ge=0, le=5)  # transient 429/5xx only; replies are idempotent reads
     allow_unpinned_model: bool = False  # testing escape hatch; recorded in every fingerprint

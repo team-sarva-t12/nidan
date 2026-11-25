@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 import re
+from datetime import UTC, date, datetime
 from collections.abc import Iterable, Mapping, Sequence
 
 from nidan.models import (
@@ -21,6 +22,8 @@ _STOPWORDS = {"after", "before", "from", "that", "this", "with", "were", "when",
 _TIMESTAMP = re.compile(
     r"\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?)?(?:Z|[+-]\d{2}:?\d{2})?", re.IGNORECASE
 )
+# A time of day quoted on its own (00:16, 00:16:00Z, 7:05). Lookarounds keep it out of longer number runs.
+_TIME_OF_DAY = re.compile(r"(?<![\d:.])\d{1,2}:\d{2}(?::\d{2})?(?:\.\d+)?Z?(?![\d:])", re.IGNORECASE)
 # The causal-candidate phrasing the scorer ranks; its subject must be grounded like any named entity.
 _CANDIDATE = re.compile(
     r"(?<![\w-])([\w.:-]+)(?:\s+service)?\s+is\s+(?:the\s+leading\s+(?:root\s+cause|candidate)|"
@@ -125,6 +128,9 @@ class _EvidenceValues:
             elif isinstance(value, str):
                 strings.append(value)
                 numbers.extend(float(number) for number in _NUMBER.findall(_TIMESTAMP.sub(" ", value)))
+            elif isinstance(value, (datetime, date)):
+                # Records keep timestamps as datetime objects (pandas Timestamps too); they are evidence.
+                strings.append(value.isoformat())
             elif isinstance(value, Mapping):
                 for item in value.values():
                     walk(item)
@@ -133,7 +139,8 @@ class _EvidenceValues:
                     walk(item)
 
         # The query is how evidence was fetched, not what was observed, so it is excluded.
-        for value in (observation.source, observation.service, observation.summary, observation.payload):
+        for value in (observation.source, observation.service, observation.timestamp, observation.summary,
+                      observation.payload):
             walk(value)
         return cls(" ".join(strings).lower(), tuple(numbers))
 
@@ -177,23 +184,72 @@ def _unsupported_facts(
     if absent:
         problems.append("names not in cited evidence: " + ", ".join(absent))
 
+    # Times are facts too, but compared as times: full timestamps at the precision quoted, and a bare
+    # time of day ("00:16", "00:16:00Z") against the time part of a cited timestamp. Read as plain
+    # numbers they were rejected as "00" and "16" (found in the first real-model run).
+    evidence_stamps = _normalised_stamps(all_evidence)
+    claimed_stamps = [match.group(0) for match in _TIMESTAMP.finditer(text)]
+    without_stamps = _TIMESTAMP.sub(" ", text)
+    claimed_times = [match.group(0) for match in _TIME_OF_DAY.finditer(without_stamps)]
+    remainder = _TIME_OF_DAY.sub(" ", without_stamps)
+    missing_times = [stamp for stamp in claimed_stamps if not _stamp_supported(stamp, evidence_stamps)]
+    missing_times += [time for time in claimed_times if not _time_supported(time, evidence_stamps)]
+    if missing_times:
+        problems.append("times not in cited evidence: " + ", ".join(missing_times))
+
     named_metrics = {name for name in named if name in metrics}
     pools = [item for item in evidence if not named_metrics or any(mentions_name(item.text, m) for m in named_metrics)]
-    quoted_numbers = _NUMBER.findall(_TIMESTAMP.sub(" ", text))
+    quoted_numbers = _NUMBER.findall(remainder)
     unmatched = [number for number in quoted_numbers if not any(_same_figure(number, value)
                                                                 for item in pools for value in item.numbers)]
     if unmatched:
         problems.append("numbers not in cited evidence: " + ", ".join(unmatched))
-
-    stamps = [stamp for stamp in _TIMESTAMP.findall(text) if stamp.lower() not in all_evidence]
-    if stamps:
-        problems.append("timestamps not in cited evidence: " + ", ".join(stamps))
 
     if not named and not quoted_numbers:
         terms = {term.lower() for term in _TOKEN.findall(text)} - _NARRATIVE
         if not terms & {term.lower() for term in _TOKEN.findall(all_evidence)}:
             problems.append("no claim content appears in cited evidence")
     return problems
+
+
+def _normalised_stamps(text: str) -> list[str]:
+    """Every timestamp in the evidence as a UTC 'YYYY-MM-DDTHH:MM:SS' string (date-only kept as a date)."""
+    stamps = []
+    for match in _TIMESTAMP.finditer(text):
+        normalised = _normalise_stamp(match.group(0))
+        if normalised:
+            stamps.append(normalised)
+    return stamps
+
+
+def _normalise_stamp(raw: str) -> str | None:
+    value = raw.strip().upper().replace(" ", "T")
+    if "T" not in value:
+        return value[:10]
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    if parsed.tzinfo is not None:
+        parsed = parsed.astimezone(UTC).replace(tzinfo=None)
+    return parsed.isoformat(timespec="seconds")
+
+
+def _stamp_supported(claimed: str, evidence_stamps: Sequence[str]) -> bool:
+    """A claimed timestamp matches at the precision it states (date, minute or second)."""
+    normalised = _normalise_stamp(claimed)
+    if normalised is None:
+        return False
+    stated = claimed.strip().upper().replace(" ", "T")
+    precision = 10 if "T" not in stated else 16 if stated.count(":") == 1 else 19
+    return any(stamp.startswith(normalised[:precision]) for stamp in evidence_stamps)
+
+
+def _time_supported(claimed: str, evidence_stamps: Sequence[str]) -> bool:
+    """A bare time of day matches the time part of any cited timestamp, at the precision stated."""
+    parts = claimed.upper().rstrip("Z").split(".")[0].split(":")
+    wanted = "T" + ":".join(part.zfill(2) for part in parts)
+    return any(wanted in stamp for stamp in evidence_stamps)
 
 
 def _same_figure(quoted: str, value: float) -> bool:
