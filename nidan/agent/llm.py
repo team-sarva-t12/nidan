@@ -11,6 +11,7 @@ import importlib.util
 import json
 import math
 import re
+import time
 from dataclasses import dataclass
 from typing import Protocol
 
@@ -22,6 +23,8 @@ from nidan.config.settings import settings
 _LOG = structlog.get_logger(__name__)
 _JSON_START = re.compile(r"\{", re.MULTILINE)
 _DATED = re.compile(r"(?:\d{4}-\d{2}-\d{2}|\d{8})")
+# Every reasoning request is compact JSON with a "task" field; reading it names the trace generation.
+_TASK_FIELD = re.compile(r'"task":\s*"([a-z_]+)"')
 
 
 class ModelVersionMismatchError(RuntimeError):
@@ -360,9 +363,14 @@ def _verified_model(reported: object, requested: str, snapshot: str | None) -> s
 
 
 class MeteredProvider:
-    """Expose per-node token totals without adding usage fields to the frozen verdict contract."""
+    """Expose per-node token totals without adding usage fields to the frozen verdict contract.
 
-    def __init__(self, provider: Provider) -> None:
+    With record_calls on, each call is also kept as an event (timing, task, model, usage, cost,
+    failure) for trace export. Prompt and reply text are kept only when capture_text is on, so
+    content never leaves the process unless tracing is explicitly configured to send it.
+    """
+
+    def __init__(self, provider: Provider, *, record_calls: bool = False, capture_text: bool = False) -> None:
         self.provider = provider
         self.name = provider.name
         self.family = provider.family
@@ -370,14 +378,52 @@ class MeteredProvider:
         self.completion_tokens = 0
         self.cost_inr = 0.0
         self.models: set[str] = set()
+        self.calls: list[dict[str, object]] = []
+        self._record_calls = record_calls
+        self._capture_text = capture_text
 
     def complete(self, system: str, user: str, *, cheap: bool = False) -> LLMResponse:
-        response = self.provider.complete(system, user, cheap=cheap)
+        started_ns = time.time_ns()
+        try:
+            response = self.provider.complete(system, user, cheap=cheap)
+        except Exception as exc:
+            # Recorded, then re-raised unchanged: tracing must not alter how a failure is handled.
+            self._remember(started_ns, system, user, cheap, None, error=type(exc).__name__)
+            raise
         self.prompt_tokens += response.prompt_tokens
         self.completion_tokens += response.completion_tokens
         self.cost_inr += response.cost_inr
         self.models.add(response.model)
+        self._remember(started_ns, system, user, cheap, response)
         return response
+
+    def _remember(
+        self,
+        started_ns: int,
+        system: str,
+        user: str,
+        cheap: bool,
+        response: LLMResponse | None,
+        *,
+        error: str | None = None,
+    ) -> None:
+        if not self._record_calls:
+            return
+        task = _TASK_FIELD.search(user)
+        event: dict[str, object] = {
+            "started_unix_ns": started_ns,
+            "ended_unix_ns": time.time_ns(),
+            "task": task.group(1) if task else "unknown",
+            "cheap": cheap,
+            "model": response.model if response else None,
+            "prompt_tokens": response.prompt_tokens if response else 0,
+            "completion_tokens": response.completion_tokens if response else 0,
+            "cost_inr": response.cost_inr if response else 0.0,
+            "error": error,
+        }
+        if self._capture_text:
+            event.update({"system": system, "user": user, "output": response.text if response else None})
+        self.calls.append(event)
 
 
 def extract_json_object(text: str) -> dict[str, object]:

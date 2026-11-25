@@ -1079,9 +1079,12 @@ def test_runner_cli_names_limits_and_saves_an_arm(
     observed: dict[str, object] = {}
     saved_path = tmp_path / "run.json"
 
-    def fake_run(selected_cases: list[dict[str, object]], *, save: bool) -> dict[str, object]:
+    def fake_run(
+        selected_cases: list[dict[str, object]], *, save: bool, name: str | None = None
+    ) -> dict[str, object]:
         observed["cases"] = selected_cases
         observed["save"] = save
+        observed["name"] = name
         return {"run_id": "run-1", "metrics": {"ac_at_1": 1.0}}
 
     def fake_save(record: dict[str, object]) -> Path:
@@ -1097,6 +1100,7 @@ def test_runner_cli_names_limits_and_saves_an_arm(
 
     assert len(observed["cases"]) == 1
     assert observed["save"] is False
+    assert observed["name"] == "development"
     assert observed["record"]["name"] == "development"
     assert output == {"name": "development", "path": str(saved_path), "metrics": {"ac_at_1": 1.0}}
 
@@ -1499,36 +1503,151 @@ def test_api_capacity_is_bounded_and_completed_jobs_can_be_evicted(monkeypatch: 
         manager.executor.shutdown()
 
 
-def test_trace_export_contains_usage_but_no_prompt_or_secret(monkeypatch: pytest.MonkeyPatch) -> None:
+_TRACING = {"langfuse_endpoint": "https://langfuse.test", "langfuse_public_key": "pk-lf-test",
+            "langfuse_secret_key": "sk-lf-private"}
+
+
+def test_trace_export_posts_otlp_once_with_auth_and_never_leaks_the_secret(monkeypatch: pytest.MonkeyPatch) -> None:
     import httpx
 
     from nidan.agent import graph
 
-    monkeypatch.setattr(
-        graph,
-        "settings",
-        Settings(
-            _env_file=None,
-            langfuse_endpoint="https://langfuse.test",
-            langfuse_public_key="public",
-            langfuse_secret_key="private",
-        ),
-    )
+    monkeypatch.setattr(graph, "settings", Settings(_env_file=None, **_TRACING))
     received = []
 
     def handler(request: httpx.Request) -> httpx.Response:
         received.append(request)
         return httpx.Response(200, json={})
 
-    graph.export_span(
-        {"name": "reconcile", "attributes": [{"key": "cost_inr", "value": {"doubleValue": 0.2}}]},
-        transport=httpx.MockTransport(handler),
-    )
+    assert graph.export_spans([{"name": "reconcile"}], transport=httpx.MockTransport(handler)) is True
     assert received[0].url.path == "/api/public/otel/v1/traces"
     assert received[0].headers["x-langfuse-ingestion-version"] == "4"
-    assert "private" not in received[0].content.decode()
-    assert "prompt" not in received[0].content.decode()
-    graph.export_span({"name": "verify"}, transport=httpx.MockTransport(lambda _req: httpx.Response(500)))
+    assert received[0].headers["authorization"].startswith("Basic ")
+    assert "sk-lf-private" not in received[0].content.decode()
+    # A tracing outage is reported, never raised, so it cannot change a verdict.
+    failing = httpx.MockTransport(lambda _request: httpx.Response(500))
+    assert graph.export_spans([{"name": "verify"}], transport=failing) is False
+
+
+@pytest.mark.parametrize(
+    "endpoint", ["https://lf.test", "https://lf.test/api/public/otel", "https://lf.test/api/public/otel/v1/traces"]
+)
+def test_trace_url_accepts_any_langfuse_endpoint_form(endpoint: str) -> None:
+    from nidan.agent.graph import _otlp_traces_url
+
+    assert _otlp_traces_url(endpoint) == "https://lf.test/api/public/otel/v1/traces"
+
+
+def _traced_run(monkeypatch: pytest.MonkeyPatch, provider: object, **overrides: object) -> list[dict]:
+    """Run one fixture investigation with tracing on, capturing the spans instead of sending them."""
+    import time
+
+    from nidan.agent import graph
+
+    monkeypatch.setattr(graph, "settings", Settings(_env_file=None, **_TRACING, **overrides))
+    sent: list[list[dict]] = []
+    monkeypatch.setattr(graph, "export_spans", lambda spans: sent.append(list(spans)) or True)
+    case = {**load_fixture_suite()[0], "trace_id": "0123456789abcdef0123456789abcdef"}
+    context = {"session_id": "smoke-1", "tags": ["smoke"], "metadata": {"arm": "x"}}
+    try:
+        graph.build_investigation_graph(case, provider=provider, trace_context=context).invoke(
+            {"case_id": case["case_id"], "observations": [], "tool_errors": [], "cost_inr": 0.0,
+             "retry_fired": False, "repair_fired": False, "started_at": time.perf_counter()}
+        )
+    except RuntimeError:
+        pass
+    assert len(sent) == 1, "one trace must be sent once per investigation"
+    return sent[0]
+
+
+def _attributes(span: dict) -> dict[str, object]:
+    return {item["key"]: next(iter(item["value"].values())) for item in span["attributes"]}
+
+
+def test_trace_is_one_tree_of_stages_generations_and_tools(monkeypatch: pytest.MonkeyPatch) -> None:
+    from nidan.agent.llm import OfflineProvider
+
+    spans = _traced_run(monkeypatch, OfflineProvider())
+    by_id = {span["spanId"]: span for span in spans}
+    roots = [span for span in spans if "parentSpanId" not in span]
+
+    assert len(roots) == 1 and roots[0]["name"] == "fixture-01"
+    assert {span["traceId"] for span in spans} == {"0123456789abcdef0123456789abcdef"}
+    stages = [span for span in spans if span.get("parentSpanId") == roots[0]["spanId"]]
+    assert {"triage", "reconcile", "hypothesise", "propagate", "finalize"} <= {span["name"] for span in stages}
+    kinds = {_attributes(span)["langfuse.observation.type"] for span in spans}
+    assert kinds == {"agent", "span", "generation", "tool"}
+    for span in spans:
+        if span is not roots[0]:
+            assert span["parentSpanId"] in by_id
+        attributes = _attributes(span)
+        assert attributes["langfuse.trace.name"] == "fixture-01"
+        assert attributes["langfuse.session.id"] == "smoke-1"
+    assert _attributes(roots[0])["langfuse.trace.metadata.arm"] == "x"
+
+
+def test_generation_spans_carry_model_usage_and_cost_but_no_text_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
+    class PricedModel(_RecordingProvider):
+        def complete(self, system: str, user: str, *, cheap: bool = False) -> LLMResponse:
+            reply = super().complete(system, user, cheap=cheap)
+            return LLMResponse(reply.text, 1000, 200, "gpt-4o-mini-2024-07-18", 8.8)
+
+    spans = _traced_run(monkeypatch, PricedModel(), usd_to_inr=88.0)
+    generations = [span for span in spans if _attributes(span)["langfuse.observation.type"] == "generation"]
+
+    assert {span["name"] for span in generations} >= {"llm.hypothesise", "llm.propagate"}
+    attributes = _attributes(generations[0])
+    assert attributes["langfuse.observation.model.name"] == "gpt-4o-mini-2024-07-18"
+    usage = json.loads(attributes["langfuse.observation.usage_details"])
+    assert usage == {"input": 1000, "output": 200, "total": 1200}
+    assert json.loads(attributes["langfuse.observation.cost_details"]) == {"total": pytest.approx(0.1)}
+    payload = json.dumps(spans)
+    assert "langfuse.observation.input" not in payload and "output_schema" not in payload
+
+
+def test_truncated_capture_sends_bounded_prompt_and_reply_text(monkeypatch: pytest.MonkeyPatch) -> None:
+    from nidan.agent.llm import OfflineProvider
+
+    spans = _traced_run(
+        monkeypatch, OfflineProvider(), langfuse_capture_content="truncated", langfuse_content_chars=300
+    )
+    generation = next(span for span in spans if span["name"] == "llm.hypothesise")
+    captured = _attributes(generation)["langfuse.observation.input"]
+
+    assert "output_schema" in captured
+    assert len(captured) <= 300 + len("... [+00000000 chars]")
+
+
+def test_a_crashing_investigation_still_sends_its_trace_marked_as_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    class Outage(_RecordingProvider):
+        def complete(self, system: str, user: str, *, cheap: bool = False) -> LLMResponse:
+            if json.loads(user)["task"] == "hypothesise":
+                raise RuntimeError("provider outage")
+            return super().complete(system, user, cheap=cheap)
+
+    spans = _traced_run(monkeypatch, Outage())
+    root = next(span for span in spans if "parentSpanId" not in span)
+    failed_call = next(span for span in spans if span["name"] == "llm.hypothesise")
+
+    assert root["status"]["code"] == 2 and _attributes(root)["langfuse.observation.level"] == "ERROR"
+    assert _attributes(failed_call)["langfuse.observation.status_message"] == "RuntimeError"
+
+
+def test_without_langfuse_settings_nothing_is_recorded_or_sent(monkeypatch: pytest.MonkeyPatch) -> None:
+    import time
+
+    from nidan.agent import graph
+    from nidan.agent.llm import OfflineProvider
+
+    monkeypatch.setattr(graph, "settings", Settings(_env_file=None))
+    monkeypatch.setattr(graph, "export_spans", lambda spans: pytest.fail("export must not run without settings"))
+    case = load_fixture_suite()[0]
+    state = graph.build_investigation_graph(case, provider=OfflineProvider()).invoke(
+        {"case_id": case["case_id"], "observations": [], "tool_errors": [], "cost_inr": 0.0, "retry_fired": False,
+         "repair_fired": False, "started_at": time.perf_counter()}
+    )
+
+    assert state["verdict"].answer
 
 
 @pytest.mark.parametrize(
@@ -1760,7 +1879,7 @@ def test_benchmark_cli_loads_only_the_requested_directory(monkeypatch: pytest.Mo
         return [case]
 
     monkeypatch.setattr(runner, "load_rcaeval_suite", load)
-    monkeypatch.setattr(runner, "run_ablation_arm", lambda cases, save: {"run_id": "example", "metrics": {}})
+    monkeypatch.setattr(runner, "run_ablation_arm", lambda cases, save, name=None: {"run_id": "example", "metrics": {}})
     monkeypatch.setattr(runner, "save_run", lambda record: tmp_path / "example.json")
     runner._main(["--name", "subset", "--case-directory", str(tmp_path)])
     assert observed["directory"] == tmp_path

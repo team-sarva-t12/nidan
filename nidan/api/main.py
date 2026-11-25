@@ -97,7 +97,14 @@ class Investigations:
                     "data_source": case.get("data_source", settings.data_source),
                 },
             )
-            graph = build_investigation_graph(case, provider=provider)
+            graph = build_investigation_graph(
+                case,
+                provider=provider,
+                trace_context={
+                    "session_id": "api",
+                    "tags": ["api", str(case.get("data_source", settings.data_source))],
+                },
+            )
             initial = {
                 "case_id": str(case["case_id"]),
                 "observations": [],

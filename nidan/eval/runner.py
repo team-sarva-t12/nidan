@@ -56,8 +56,12 @@ def run_ablation_arm(
     cache: ResultCache | None = None,
     save: bool = True,
     run_directory: str | Path = "data/runs",
+    name: str | None = None,
 ) -> dict[str, object]:
     """Execute one settings arm and retain every case outcome.
+
+    name labels the run; when Langfuse tracing is on it also names the session that groups this
+    run's traces, so ablation arms can be filtered and compared there.
 
     An injected provider bypasses the implicit cache because its identity is outside
     the approved settings fingerprint; callers can pass an explicit cache when needed.
@@ -88,6 +92,7 @@ def run_ablation_arm(
     results: list[CaseResult] = []
     case_records: list[dict[str, object]] = []
     judge_records: list[dict[str, object]] = []
+    trace_context = _trace_context(name, selected_provider)
     for case in selected_cases:
         case_id = str(case["case_id"])
         result = None
@@ -98,7 +103,8 @@ def run_ablation_arm(
             result = selected_cache.load(cache_fingerprint, case_id)
         if result is None:
             result = _run_one_case(
-                case, selected_provider, judge=judge, judge_records=judge_records, diagnostics=diagnostics
+                case, selected_provider, judge=judge, judge_records=judge_records, diagnostics=diagnostics,
+                trace_context=trace_context,
             )
             if use_cache:
                 selected_cache.store(cache_fingerprint, case_id, result)
@@ -137,6 +143,24 @@ def run_ablation_arm(
     return record
 
 
+def _trace_context(name: str | None, provider: Provider) -> dict[str, object]:
+    """Group one run's traces into a Langfuse session, with the settings that define the arm.
+
+    Only configuration goes here, never ground truth: traces may be shown to anyone with
+    access to the Langfuse project.
+    """
+    label = name or "run"
+    controls = ("data_source", "reconcile_mode", "unified_mode", "enable_knowledge", "enable_decoys",
+                "enable_validator", "enable_experience", "enable_topology", "enable_retry", "tool_surface",
+                "max_tool_calls", "llm_model", "llm_model_version", "prompt_version", "benchmark_partition")
+    return {
+        "session_id": f"{label}-{datetime.now(UTC).strftime('%Y%m%dT%H%M%S')}",
+        "tags": [label, settings.data_source, provider.name],
+        "metadata": {"run_name": label, "provider": provider.name,
+                     **{key: getattr(settings, key) for key in controls}},
+    }
+
+
 def save_run(record: Mapping[str, object], directory: str | Path = "data/runs") -> Path:
     """Persist an immutable run record under the baseline's data/runs output location."""
     target = Path(directory)
@@ -164,6 +188,7 @@ def _run_one_case(
     judge: Provider | None = None,
     judge_records: list[dict[str, object]] | None = None,
     diagnostics: dict[str, object] | None = None,
+    trace_context: Mapping[str, object] | None = None,
 ) -> CaseResult:
     """Turn one case failure into an abstention so the remainder of the arm can proceed."""
     truth = GroundTruth.model_validate(case["ground_truth"])
@@ -177,7 +202,7 @@ def _run_one_case(
     try:
         if case.get("load_error"):
             raise ValueError(str(case["load_error"]))
-        graph = build_investigation_graph(case, provider=metered)
+        graph = build_investigation_graph(case, provider=metered, trace_context=trace_context)
         initial = {
             "case_id": str(case["case_id"]),
             "observations": [],
@@ -684,7 +709,7 @@ def _main(argv: Sequence[str] | None = None) -> None:
                 cases.rows = cases.rows[: arguments.limit]
             else:
                 cases = cases[: arguments.limit]
-        record = run_ablation_arm(cases, save=False)
+        record = run_ablation_arm(cases, save=False, name=arguments.name)
     record["name"] = arguments.name
     path = save_run(record)
     summary = {"name": arguments.name, "path": str(path), "metrics": record.get("metrics")}
