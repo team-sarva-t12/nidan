@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 from typing import Literal
 
-from pydantic import Field, SecretStr, field_validator
+from pydantic import Field, SecretStr, ValidationError, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -119,6 +119,18 @@ class Settings(BaseSettings):
         exclude=True,
         validation_alias="OTEL_EXPORTER_OTLP_HEADERS",
     )
+    # Live-stack ingestion (python -m nidan.ingest). Transport and credentials only, so all are excluded from
+    # fingerprints. Metrics and traces are WRITTEN over OTLP (the OTEL_* settings above); the Prometheus
+    # settings are the Grafana Cloud Prometheus endpoint and its credentials, used to READ data back.
+    prometheus_remote_write_url: str = Field(default="", exclude=True)
+    prometheus_remote_write_username: str = Field(default="", exclude=True)
+    prometheus_remote_write_token: SecretStr = Field(default=SecretStr(""), exclude=True)
+    splunk_hec_url: str = Field(default="", exclude=True)
+    splunk_hec_token: SecretStr = Field(default=SecretStr(""), exclude=True)
+    splunk_index: str = Field(default="main", exclude=True)
+    # Pinned HEC server certificate (PEM), written by 'python -m nidan.ingest trust-splunk'. Empty: use
+    # data/live/splunk_hec_cert.pem when present, else normal public-CA verification (paid Splunk Cloud).
+    splunk_hec_certificate: str = Field(default="", exclude=True)
     mcp_protocol_version: str = "2025-03-26"
     mcp_timeout_s: float = Field(default=15.0, gt=0, allow_inf_nan=False)
     mcp_max_response_bytes: int = Field(default=2_000_000, gt=0)
@@ -165,6 +177,22 @@ class Settings(BaseSettings):
         return self.model_dump(mode="json")
 
 
+def load_settings(**overrides: object) -> Settings:
+    """Build settings, reporting bad entries by name only.
+
+    pydantic's own message echoes each rejected input value, and a typo'd or undeclared key in .env
+    is usually a credential, so the raw error would print secrets to the terminal and to logs.
+    """
+    try:
+        return Settings(**overrides)
+    except ValidationError as exc:
+        problems = "; ".join(
+            f"{'.'.join(str(part) for part in error['loc']) or 'settings'}: {error['msg']}"
+            for error in exc.errors(include_input=False, include_url=False)
+        )
+        raise ValueError(f"invalid Nidan settings (values hidden): {problems}") from None
+
+
 # NIDAN_ENV_FILE picks the dotenv file ('' disables it). It is read here and only here, because the
 # test suite must never pick up a developer's real keys from .env: tests run with no keys, no network.
-settings = Settings()
+settings = load_settings()

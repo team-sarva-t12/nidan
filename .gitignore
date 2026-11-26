@@ -27,6 +27,9 @@ data/rcaeval/
 # Run records: offline development runs stay local until final real-account results are produced.
 # Keep only the frozen benchmark manifest (57/30 split + file hashes), which the evaluation command needs.
 # data/runs/cache/ is covered by this rule too (content-addressed cache, never evidence).
+# Live-stack replay state: catalog.json and runs/ hold benchmark answers (incident -> case), never committed.
+data/live/
+
 data/runs/*
 !data/runs/20261019T153938887769Z-1bdd49a447c2.json
 
