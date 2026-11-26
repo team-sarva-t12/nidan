@@ -46,9 +46,11 @@ class ToolRegistry:
         *,
         max_tool_calls: int | None = None,
         tool_surface: str | None = None,
+        capture_tool_content: bool = False,
     ) -> None:
         self.max_tool_calls = max_tool_calls if max_tool_calls is not None else settings.max_tool_calls
         self.tool_surface = tool_surface or settings.tool_surface
+        self.capture_tool_content = capture_tool_content
         if self.max_tool_calls <= 0:
             raise ValueError("max_tool_calls must be positive")
         if self.tool_surface not in {"curated", "full"}:
@@ -105,15 +107,21 @@ class ToolRegistry:
         """Record each read attempt and convert backend bugs into investigation-local failures."""
         started = time.perf_counter()
         if name not in self._tools:
-            self._record(name, started, False, "unknown or unavailable tool")
+            self._record(name, started, False, "unknown or unavailable tool", arguments=kwargs)
             raise ToolError(f"unknown or unavailable tool: {name}")
         if self.call_count >= self.max_tool_calls:
-            self._record(name, started, False, f"tool call budget exhausted ({self.max_tool_calls})")
+            self._record(name, started, False, f"tool call budget exhausted ({self.max_tool_calls})", arguments=kwargs)
             raise ToolError(f"tool call budget exhausted ({self.max_tool_calls})")
         if self._node is not None:
             limit = settings.node_tool_limits.get(self._node, 0)
             if self._node_counts.get(self._node, 0) >= limit:
-                self._record(name, started, False, f"node tool budget exhausted ({self._node}: {limit})")
+                self._record(
+                    name,
+                    started,
+                    False,
+                    f"node tool budget exhausted ({self._node}: {limit})",
+                    arguments=kwargs,
+                )
                 raise ToolError(f"node tool budget exhausted ({self._node}: {limit})")
             self._node_counts[self._node] = self._node_counts.get(self._node, 0) + 1
         self.call_count += 1
@@ -122,21 +130,40 @@ class ToolRegistry:
             if not isinstance(observations, list) or any(not isinstance(item, Observation) for item in observations):
                 raise TypeError("tools must return list[Observation]")
         except ToolError as exc:
-            self._record(name, started, False, str(exc))
+            self._record(name, started, False, str(exc), arguments=kwargs)
             raise
         except Exception as exc:
             _LOG.exception("tool execution failed", tool=name, error_type=type(exc).__name__)
-            self._record(name, started, False, "tool execution failed")
+            self._record(name, started, False, "tool execution failed", arguments=kwargs)
             raise ToolError(f"tool execution failed: {name}") from exc
-        self._record(name, started, True, None)
+        self._record(name, started, True, None, arguments=kwargs, result=observations)
         return observations
 
-    def _record(self, name: str, started: float, success: bool, error: str | None) -> None:
+    def _record(
+        self,
+        name: str,
+        started: float,
+        success: bool,
+        error: str | None,
+        *,
+        arguments: dict[str, object] | None = None,
+        result: list[Observation] | None = None,
+    ) -> None:
         elapsed_ms = (time.perf_counter() - started) * 1000.0
         # Wall-clock start, so a trace viewer can place the call on the investigation's timeline.
         started_unix_ns = time.time_ns() - int(elapsed_ms * 1_000_000)
-        self.audit_log.append(
-            {"tool": name, "success": success, "elapsed_ms": elapsed_ms, "error": error, "stage": self._node,
-             "started_unix_ns": started_unix_ns}
-        )
+        record: dict[str, object] = {
+            "tool": name,
+            "success": success,
+            "elapsed_ms": elapsed_ms,
+            "error": error,
+            "stage": self._node,
+            "started_unix_ns": started_unix_ns,
+        }
+        if self.capture_tool_content:
+            if arguments is not None:
+                record["input"] = dict(arguments)
+            if result is not None:
+                record["output"] = [item.model_dump(mode="json") for item in result]
+        self.audit_log.append(record)
         _LOG.info("tool_call", tool=name, success=success, elapsed_ms=elapsed_ms, error=error)
