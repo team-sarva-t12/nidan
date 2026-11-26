@@ -116,40 +116,49 @@ NIDAN_BENCHMARK_PARTITION=evaluation \
 
 Use `NIDAN_BENCHMARK_PARTITION=development` for tuning. Never tune on the evaluation partition.
 
-### Publish RCAEval traces to Grafana Tempo
+### Replay RCAEval incidents into the live stack (Prometheus, Tempo, Splunk)
 
-The importer converts RCAEval `traces.csv` files to OTLP/HTTP JSON and sends batches to Tempo. Pass a CSV file to
-import one file, or a directory to recursively import every `traces.csv` beneath it. It uses each row's `serviceName`
-as `service.name`, preserves trace/span/parent IDs, and interprets `startTime` and `duration` as microseconds (falling
-back to `startTimeMillis` for the start time). By default it applies an independent offset to each trace so its latest
-span ends at import time while preserving timing within that trace; pass `--preserve-timestamps` to keep source times.
-It requires only the existing `httpx` dependency.
+`python -m nidan.ingest` replays one RCAEval incident at a time, on demand, into Grafana Cloud Prometheus
+(metrics), Grafana Cloud Tempo (traces) and Splunk (logs), as if it were happening now, so the agent can
+investigate it through live tools.
 
-Put the Grafana Cloud OTLP endpoint and freshly rotated authorization header in the local `.env` file. The settings
-model recognizes these OTEL keys, excludes them from evaluation fingerprints, and keeps the header secret. `.env` is
-git-ignored. Use the OTLP base URL from Grafana Cloud as-is; do not include Markdown brackets or quotes copied from a
-formatted link. Keep the authorization value secret.
+- **Why replay, not bulk load.** Grafana Cloud's Prometheus accepts samples at most 2 hours old and Tempo indexes
+  traces by arrival time, so RCAEval's 2023-2024 history cannot be loaded into the past.
+- **One shift per incident.** Every timestamp of the incident, in every file and inside log text, moves by the same
+  amount (replay start minus original start), so the three tools agree exactly.
+- **Live timing.** Metrics go out as one 15-second scrape at a time, spans and log lines every 5 seconds, each slice
+  only once its time has passed. The three tools run side by side; if one fails, all stop.
+- **Nothing reveals the answer.** No label, field or attribute names the case (the folder is the root cause and
+  fault). Private files (`data/live/catalog.json`, `data/live/runs/`) are git-ignored; agents use
+  `data/live/incidents.json` and `data/live/replays.json`.
+- **Within free limits.** 23 metric families (about 1,000 series over all applications, under the 10,000 cap);
+  Splunk stops at `--splunk-daily-mb` per day. Two replays of one application are kept at least 6 minutes apart.
+- **Splunk Cloud trial TLS.** Trial HEC (port 8088) serves Splunk's stock self-signed certificate. `trust-splunk`
+  pins that exact certificate (not Splunk's shared CA, whose key ships with every Splunk download); uploads then
+  accept it and nothing else, and stop with a warning if it ever changes.
 
-Add these entries to `.env`:
+Settings (in `.env`; all are excluded from run fingerprints):
 
 ```dotenv
-OTEL_EXPORTER_OTLP_ENDPOINT=https://otlp-gateway-prod-ap-south-1.grafana.net/otlp
-OTEL_EXPORTER_OTLP_HEADERS=Authorization=Basic <base64-encoded-instance-id-and-rotated-token>
+OTEL_EXPORTER_OTLP_ENDPOINT=https://otlp-gateway-prod-<region>.grafana.net/otlp   # metrics and traces
+OTEL_EXPORTER_OTLP_HEADERS=Authorization=Basic%20<base64 of instance-id:token>
+NIDAN_PROMETHEUS_REMOTE_WRITE_URL=https://prometheus-prod-<n>-<region>.grafana.net/api/prom/push  # read-back
+NIDAN_PROMETHEUS_REMOTE_WRITE_USERNAME=<Prometheus instance id>
+NIDAN_PROMETHEUS_REMOTE_WRITE_TOKEN=<token>
+NIDAN_SPLUNK_HEC_URL=https://prd-p-<id>.splunkcloud.com:8088/services/collector/event   # Splunk Cloud trial
+NIDAN_SPLUNK_HEC_TOKEN=<HEC token>
+NIDAN_SPLUNK_INDEX=main
 ```
 
-The importer reads these values from `.env`; process environment variables take precedence. Validate every
-`traces.csv` under `data\rcaeval` without sending any data:
-
-```powershell
-python scripts\import_traces_to_tempo.py "data\rcaeval" --dry-run
-
-# Publish once validation succeeds; `.env` supplies the endpoint and auth.
-python scripts\import_traces_to_tempo.py "data\rcaeval"
+```bash
+python -m nidan.ingest catalog                     # once: number the incidents INC-001..INC-087
+python -m nidan.ingest trust-splunk                # Splunk Cloud trial only: pin its HEC certificate
+python -m nidan.ingest replay INC-076 --dry-run    # what would be sent, and when; sends nothing
+python -m nidan.ingest replay INC-076              # play it live now (24 minutes); Ctrl+C stops
+python -m nidan.ingest replay --resume <run-id>    # continue within ~2 hours of stopping
+python -m nidan.ingest status
+python -m nidan.ingest verify <run-id> --show-queries
 ```
-
-The importer sends OTLP/HTTP JSON to `<OTEL_EXPORTER_OTLP_ENDPOINT>/v1/traces`; it does not use
-`OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf`. In Grafana Explore, select the Tempo datasource and set the time range to
-the trace timestamps in the CSV. Then configure Nidan's separate Tempo MCP endpoint for read-only access.
 
 ## Trace viewer
 
@@ -159,30 +168,6 @@ NIDAN_LLM_PROVIDER=offline python -m uvicorn nidan.api.main:app --host 127.0.0.1
 
 Open <http://127.0.0.1:8000/>. The endpoints are `/health`, `/cases`, `POST /investigate`, `POST /investigate/live`,
 `POST /alert` and `/metrics`. `docker/docker-compose.yml` runs the API with Prometheus and Grafana.
-
-### Direct Grafana Cloud Prometheus remote-write
-
-Set these in the uncommitted `nidan/.env` file:
-
-```dotenv
-NIDAN_PROMETHEUS_REMOTE_WRITE_URL=https://prometheus-prod-XX-prod-XX.grafana.net/api/prom/push
-NIDAN_PROMETHEUS_REMOTE_WRITE_USERNAME=<Grafana Cloud stack or instance ID>
-NIDAN_PROMETHEUS_REMOTE_WRITE_TOKEN=<Grafana Cloud metrics publisher token>
-```
-
-Upload one wide-format CSV or recursively upload every `metrics.csv` beneath a directory:
-
-```bash
-python -m nidan.data.prometheus_remote_write --path data/RE3-OB --namespace RE3-OB --shift-to-now
-python -m nidan.data.prometheus_remote_write --path data/RE3-OB/adservice_f3/1/metrics.csv --namespace RE3-OB
-```
-
-The legacy `--csv` option remains available as an alias for `--path`. Directory uploads find nested files named
-`metrics.csv`, add a `source` label containing each file's relative directory, and batch 5,000 samples. With
-`--shift-to-now`, all discovered files share one timeline and the latest sample ends at the current time. Each batch is
-Snappy-compressed and sent to Grafana Cloud's `/api/prom/push` endpoint using HTTP Basic authentication. The file
-discovery helper is source-agnostic so future log and trace ingestion can reuse traversal without coupling those formats
-to the Prometheus transport. In Grafana Cloud, query `rcaeval_*` in the managed Prometheus data source.
 
 ## Repository layout
 
@@ -197,6 +182,7 @@ nidan/
   verify/validators.py grounding, entity consistency, remediation checks
   eval/                scoring, runner, cache, judge, compare
   data/                fixture generator, RCAEval loader
+  ingest/              replay RCAEval incidents live into Prometheus, Tempo and Splunk
   api/                 FastAPI + SSE, alerts, static trace viewer
 tests/                 pytest suite (no keys, no network)
 scripts/               check_gate.py, run_ablations.sh
