@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from typing import Any
 
 import httpx
@@ -21,7 +21,10 @@ class MCPClient:
         *,
         headers: Mapping[str, str] | None = None,
         transport: httpx.BaseTransport | None = None,
+        reviewed_tools: Collection[str] = (),
     ) -> None:
+        """reviewed_tools: names callable despite missing read-only annotations (settings.mcp_reviewed_tools).
+        The caller must send them only arguments it generated and validated itself."""
         url = httpx.URL(endpoint)
         if url.scheme not in {"http", "https"} or not url.host or url.userinfo:
             raise ValueError("MCP endpoint must be an HTTP URL without embedded credentials")
@@ -36,9 +39,19 @@ class MCPClient:
         self._version: str | None = None
         self._sequence = 0
         self._tools: dict[str, dict[str, Any]] | None = None
+        self._reviewed = frozenset(reviewed_tools)
+
+    @property
+    def protocol_version(self) -> str | None:
+        """The version the server negotiated (None before initialize)."""
+        return self._version
 
     def initialize(self) -> None:
-        """Negotiate before discovery because some servers allocate state during initialization."""
+        """Negotiate before discovery because some servers allocate state during initialization.
+
+        MCP rule: the server answers with the requested version if it supports it, else with one it does
+        support; the client continues only if it speaks that version too.
+        """
         if self._version:
             return
         result = self._request(
@@ -49,8 +62,9 @@ class MCPClient:
                 "clientInfo": {"name": "nidan", "version": "1.0"},
             },
         )
-        if result.get("protocolVersion") != settings.mcp_protocol_version:
-            raise ToolError("MCP server did not negotiate the configured protocol version")
+        accepted = {settings.mcp_protocol_version, *settings.mcp_accepted_protocol_versions}
+        if result.get("protocolVersion") not in accepted:
+            raise ToolError("MCP server did not negotiate a protocol version this client supports")
         capabilities = result.get("capabilities")
         if not isinstance(capabilities, dict) or not isinstance(capabilities.get("tools"), dict):
             raise ToolError("MCP server does not advertise tools capability")
@@ -95,10 +109,11 @@ class MCPClient:
         if name not in tools:
             raise ToolError(f"MCP tool {name} unavailable; exposed tools: {', '.join(sorted(tools))}")
         annotations = tools[name].get("annotations", {})
-        if not isinstance(annotations, dict) or annotations.get("readOnlyHint") is not True:
-            raise ToolError(f"MCP tool {name} is not explicitly read-only")
-        if annotations.get("destructiveHint") is True:
-            raise ToolError(f"MCP tool {name} is not explicitly read-only")
+        if name not in self._reviewed:
+            if not isinstance(annotations, dict) or annotations.get("readOnlyHint") is not True:
+                raise ToolError(f"MCP tool {name} is not explicitly read-only")
+            if annotations.get("destructiveHint") is True:
+                raise ToolError(f"MCP tool {name} is not explicitly read-only")
         schema = tools[name].get("inputSchema", {})
         if not isinstance(schema, dict):
             raise ToolError(f"MCP tool {name} has a malformed argument schema")

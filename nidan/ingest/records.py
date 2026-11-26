@@ -51,7 +51,29 @@ METRIC_FAMILIES = frozenset(
         "istio-latency-99",
     }
 )
-_EMBEDDED_STAMP = re.compile(r"(?<!\d)(\d{4}-\d{2}-\d{2})([ T])(\d{2}:\d{2}:\d{2})(\.\d{1,9})?(?!\d)")
+_MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+_WEEKDAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
+_MONTH = "|".join(_MONTHS)
+# The timestamp formats found inside RCAEval log text (scan of all 12 log-bearing incidents):
+# ISO, written by Java/Go/Node/Mongo:  2024-01-22 09:56:25.001 | 2024-01-18T16:30:59.299983714Z | ...+00:00
+_ISO_STAMP = re.compile(
+    r"(?<!\d)(\d{4})-(\d{2})-(\d{2})([ T])(\d{2}):(\d{2}):(\d{2})(\.\d{1,9})?(Z|[+-]\d{2}:?\d{2})?(?!\d)"
+)
+# Redis and HTTP Date headers:  15 Jan 2024 21:43:50.139 | Thu, 18 Jan 2024 16:30:58 GMT
+_DAY_MONTH_STAMP = re.compile(
+    rf"(?<!\w)(?:({'|'.join(_WEEKDAYS)}), )?(\d{{1,2}}) ({_MONTH}) (\d{{4}}) (\d{{2}}):(\d{{2}}):(\d{{2}})"
+    r"(\.\d{1,9})?(?: (GMT|UTC|[+-]\d{4}))?(?!\d)"
+)
+# nginx access logs (train-ticket's UI dashboard), in local time with an offset:  22/Jan/2024:17:56:25 +0800
+_CLF_STAMP = re.compile(rf"(?<!\d)(\d{{2}})/({_MONTH})/(\d{{4}}):(\d{{2}}):(\d{{2}}):(\d{{2}}) ([+-]\d{{4}})(?!\d)")
+# Unix epoch seconds, optionally with milliseconds (Mongo checkpoint records):  1705595504 | 1705595504157
+_EPOCH_STAMP = re.compile(r"(?<![\w.-])(1\d{9})(\d{3})?(?![\w.])")
+# java.util.Date.toString(), train-ticket's travel dates:  Mon Jan 22 00:00:00 GMT 2024
+_JAVA_DATE = re.compile(
+    rf"(?<!\w)({'|'.join(_WEEKDAYS)}) ({_MONTH}) (\d{{2}}) (\d{{2}}):(\d{{2}}):(\d{{2}}) ([A-Z]{{3,4}}) (\d{{4}})(?!\d)"
+)
+# A bare calendar date, e.g. train-ticket's "The handle date is 2024-01-22" (not part of a date-time).
+_DATE_ONLY = re.compile(r"(?<![\d-])(\d{4})-(\d{2})-(\d{2})(?![\d-]|[ T]\d{2}:)")
 
 
 def metric_name(family: str) -> str:
@@ -104,33 +126,112 @@ def metric_points(slot: CaseSlot, resolution_s: int, families: frozenset[str] | 
                                                             ignore_index=True)
 
 
-def shift_embedded_timestamps(message: str, slot: CaseSlot) -> str:
-    """Move timestamps written inside log text (train-ticket's Java logs start with one) by the case shift.
+def _offset(zone: str | None) -> timedelta:
+    """'Z', 'GMT', 'UTC', '+08:00', '+0800' or nothing (taken as UTC) -> offset from UTC."""
+    if not zone or zone in {"Z", "GMT", "UTC"}:
+        return timedelta(0)
+    sign = -1 if zone[0] == "-" else 1
+    digits = zone[1:].replace(":", "")
+    return sign * timedelta(hours=int(digits[:2]), minutes=int(digits[2:]))
 
-    Only stamps within an hour of the case's original window are moved, so business dates inside a
-    message (e.g. a travel date) are left alone. The text keeps its original format and precision.
+
+def shift_embedded_timestamps(message: str, slot: CaseSlot) -> str:
+    """Move timestamps written inside log text by the case shift, in each format RCAEval's services write.
+
+    - A stamp within an hour of the case's original window is an incident time: it moves by the exact
+      shift, so it matches the record's own time.
+    - A date or time on the incident's own calendar day(s) but outside that hour is a business date
+      ("today's" travel date, a handle date): it moves by whole days, so "today" stays "today" in the
+      replay and the original day is not shown.
+    - Anything else (another day's travel date, an old epoch constant) is left alone.
+
+    A stamp's own UTC offset is honoured (nginx writes +0800 local time). The text keeps its original
+    format, offset and precision; weekdays are recomputed. The shift is whole seconds
+    (schedule.replay_slot), so fractional seconds are kept exactly as written.
     """
-    if "-" not in message:
+    if not any(char.isdigit() for char in message):
         return message
     low = datetime.fromtimestamp(slot.original_start_ns / NS_PER_S, UTC) - timedelta(hours=1)
     high = datetime.fromtimestamp(slot.original_end_ns / NS_PER_S, UTC) + timedelta(hours=1)
-    shift = timedelta(microseconds=slot.shift_ns // 1000)
+    shift = timedelta(seconds=slot.shift_ns // NS_PER_S)
+    days = {low.date() + timedelta(days=index) for index in range((high.date() - low.date()).days + 1)}
+    day_shift = timedelta(days=(datetime.fromtimestamp(slot.slot_start_ns / NS_PER_S, UTC).date()
+                                - datetime.fromtimestamp(slot.original_start_ns / NS_PER_S, UTC).date()).days)
 
-    def replace(match: re.Match[str]) -> str:
-        date, separator, clock, fraction = match.group(1), match.group(2), match.group(3), match.group(4) or ""
+    def moved(local: datetime, zone: str | None, *, whole_days: bool = True) -> datetime | None:
+        """The shifted local time, or None when the stamp is neither an incident time nor on its day."""
+        instant = local - _offset(zone)
+        if low <= instant <= high:
+            return local + shift
+        if whole_days and instant.date() in days:
+            return local + day_shift
+        return None
+
+    def iso(match: re.Match[str]) -> str:
+        year, month, day, sep, hour, minute, second, fraction, zone = match.groups()
         try:
-            stamp = datetime.fromisoformat(f"{date}T{clock}{fraction[:7]}").replace(tzinfo=UTC)
+            new = moved(datetime(int(year), int(month), int(day), int(hour), int(minute), int(second),
+                                 tzinfo=UTC), zone)
         except ValueError:
             return match.group(0)
-        if not low <= stamp <= high:
+        if new is None:
             return match.group(0)
-        moved = stamp + shift
-        text = moved.strftime(f"%Y-%m-%d{separator}%H:%M:%S")
-        if fraction:
-            text += "." + f"{moved.microsecond:06d}"[: len(fraction) - 1].ljust(len(fraction) - 1, "0")
-        return text
+        return new.strftime(f"%Y-%m-%d{sep}%H:%M:%S") + (fraction or "") + (zone or "")
 
-    return _EMBEDDED_STAMP.sub(replace, message)
+    def day_month(match: re.Match[str]) -> str:
+        weekday, day, month, year, hour, minute, second, fraction, zone = match.groups()
+        try:
+            new = moved(datetime(int(year), _MONTHS.index(month) + 1, int(day), int(hour), int(minute),
+                                 int(second), tzinfo=UTC), zone)
+        except ValueError:
+            return match.group(0)
+        if new is None:
+            return match.group(0)
+        text = f"{new.day:0{len(day)}d} {_MONTHS[new.month - 1]} {new.year} {new:%H:%M:%S}{fraction or ''}"
+        return (f"{_WEEKDAYS[new.weekday()]}, " if weekday else "") + text + (f" {zone}" if zone else "")
+
+    def clf(match: re.Match[str]) -> str:
+        day, month, year, hour, minute, second, zone = match.groups()
+        try:
+            new = moved(datetime(int(year), _MONTHS.index(month) + 1, int(day), int(hour), int(minute),
+                                 int(second), tzinfo=UTC), zone)
+        except ValueError:
+            return match.group(0)
+        if new is None:
+            return match.group(0)
+        return f"{new.day:02d}/{_MONTHS[new.month - 1]}/{new.year}:{new:%H:%M:%S} {zone}"
+
+    def epoch(match: re.Match[str]) -> str:
+        """Epoch values move only as incident times: a same-day number may be an id, not a date."""
+        seconds, millis = match.groups()
+        new = moved(datetime.fromtimestamp(int(seconds), UTC), None, whole_days=False)
+        if new is None:
+            return match.group(0)
+        return str(int(seconds) + slot.shift_ns // NS_PER_S) + (millis or "")
+
+    def java_date(match: re.Match[str]) -> str:
+        _weekday, month, day, hour, minute, second, zone, year = match.groups()
+        try:
+            local = datetime(int(year), _MONTHS.index(month) + 1, int(day), int(hour), int(minute), int(second),
+                             tzinfo=UTC)
+        except ValueError:
+            return match.group(0)
+        new = moved(local, zone if zone in {"GMT", "UTC"} else None)
+        if new is None:
+            return match.group(0)
+        return f"{_WEEKDAYS[new.weekday()]} {_MONTHS[new.month - 1]} {new.day:02d} {new:%H:%M:%S} {zone} {new.year}"
+
+    def date_only(match: re.Match[str]) -> str:
+        try:
+            day = datetime(int(match[1]), int(match[2]), int(match[3]), tzinfo=UTC)
+        except ValueError:
+            return match.group(0)
+        return (day + day_shift).strftime("%Y-%m-%d") if day.date() in days else match.group(0)
+
+    for pattern, replace in ((_ISO_STAMP, iso), (_DAY_MONTH_STAMP, day_month), (_CLF_STAMP, clf),
+                             (_EPOCH_STAMP, epoch), (_JAVA_DATE, java_date), (_DATE_ONLY, date_only)):
+        message = pattern.sub(replace, message)
+    return message
 
 
 def log_events(slot: CaseSlot, splunk_ids: dict[str, str]) -> list[dict[str, object]]:

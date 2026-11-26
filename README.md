@@ -160,14 +160,107 @@ python -m nidan.ingest status
 python -m nidan.ingest verify <run-id> --show-queries
 ```
 
-## Trace viewer
+### Investigating a replay through live MCP tools
+
+A live investigation can be pinned to one **completed** replay: every live query then reads that replay's
+application (`namespace`) over its absolute time window, so a replayed incident can be investigated at any time
+while the tools retain it (14 days on the free tiers), not only while it plays.
 
 ```bash
-NIDAN_LLM_PROVIDER=offline python -m uvicorn nidan.api.main:app --host 127.0.0.1 --port 8000 --workers 1
+curl http://127.0.0.1:8000/replays                                   # completed replays, newest first
+curl -X POST http://127.0.0.1:8000/investigate/live \
+     -H 'Content-Type: application/json' -d '{"run_id": "INC-076-20261126T1322"}'
 ```
 
-Open <http://127.0.0.1:8000/>. The endpoints are `/health`, `/cases`, `POST /investigate`, `POST /investigate/live`,
-`POST /alert` and `/metrics`. `docker/docker-compose.yml` runs the API with Prometheus and Grafana.
+Without a `run_id`, live tools read the last `NIDAN_LIVE_WINDOW_MINUTES` of `NIDAN_LIVE_SCOPE`, as for a real alert.
+
+**Splunk** is read through Splunk's official MCP Server app (Splunkbase 7931), reached on Splunk Cloud through
+Splunk Web (`/en-US/splunkd/__raw/services/mcp`, port 443). Its search tool, `splunk_run_query`, runs any SPL, so
+Splunk marks it destructive and Nidan refuses it unless it is listed in `NIDAN_MCP_REVIEWED_TOOLS`. Nidan then sends
+it only two read queries that its own code builds and checks (`validate_spl`): a `tstats` count of `service_id`s
+(the entity listing) and a capped, newest-first read of one `service_id`, both limited to `NIDAN_SPLUNK_INDEX`, the
+replay's namespace and its window. Use a Splunk user whose role can only search that index.
+
+**Tempo** is read through Grafana Cloud Traces' own MCP server, with nothing to run: the stack's Tempo URL plus
+`/api/mcp` (e.g. `https://<stack>.grafana.net/tempo/api/mcp`), Basic auth with the Tempo instance id and an
+access-policy token scoped `traces:read`. Its tools are all read-only. Its `get-attribute-values` takes no time range,
+so Nidan lists services and operations by counting spans over the replay window (`traceql-metrics-instant`).
+
+```dotenv
+"tempo":"https://<stack>.grafana.net/tempo/api/mcp"                            # in NIDAN_MCP_ENDPOINTS
+"tempo":{"Authorization":"Basic <base64 of tempo-instance-id:token>"}          # in NIDAN_MCP_HEADERS
+```
+
+**Prometheus** has no token-based hosted MCP server (Grafana's hosted `mcp.grafana.com` needs a browser sign-in), so by
+default Nidan's Prometheus tools read Grafana Cloud's **Prometheus query API over HTTPS**: two fixed GET requests (a
+range query over the window, and the `service` label values), Basic auth with the instance id
+(`NIDAN_PROMETHEUS_REMOTE_WRITE_USERNAME`) and an access-policy token scoped **`metrics:read`**. The agent still only
+calls its tools. This is used whenever no `prometheus` MCP endpoint is configured:
+
+```dotenv
+NIDAN_PROMETHEUS_READ_TOKEN=<access-policy token, scope metrics:read>
+```
+
+Alternatively, Prometheus can be read through Grafana's official MCP server, `mcp-grafana` (pinned to 2.3.0; it also
+serves Tempo), with a **Viewer** service-account token in read-only mode, as a container or the single
+`mcp-grafana.exe` from its GitHub release:
+
+```bash
+docker run --rm -p 127.0.0.1:8001:8000 \
+  -e GRAFANA_URL=https://<stack>.grafana.net -e GRAFANA_SERVICE_ACCOUNT_TOKEN=<viewer token> \
+  -e MCP_GRAFANA_SERVER_TOKEN=<a random secret Nidan sends> \
+  grafana/mcp-grafana:2.3.0 --transport streamable-http --address 0.0.0.0:8000 \
+  --allowed-hosts localhost:8001,127.0.0.1:8001 --disable-write
+```
+
+```dotenv
+NIDAN_MCP_ENDPOINTS={"prometheus":"http://127.0.0.1:8001/mcp","tempo":"https://<stack>.grafana.net/tempo/api/mcp","splunk":"https://prd-p-<id>.splunkcloud.com/en-US/splunkd/__raw/services/mcp"}
+NIDAN_MCP_HEADERS={"prometheus":{"Authorization":"Bearer <the random secret>"},"tempo":{"Authorization":"Basic <base64 of tempo-instance-id:token>"},"splunk":{"Authorization":"Bearer <Splunk MCP token>"}}
+NIDAN_MCP_REVIEWED_TOOLS={"splunk":["splunk_run_query"]}
+# Grafana Cloud's provisioned datasources; change if yours differ (Connections > Data sources shows the UID)
+# NIDAN_LIVE_PROMETHEUS_DATASOURCE_UID=grafanacloud-prom
+# NIDAN_LIVE_TEMPO_DATASOURCE_UID=grafanacloud-traces
+```
+
+- **Metrics:** `query_prometheus` runs the configured metric (`NIDAN_LIVE_METRIC`) for the replay's namespace as a
+  range query over its window at the replay's 15-second scrape step; Nidan's own detector finds the anomalies.
+  `list_prometheus_label_values` lists the `service` labels: Prometheus is the **anchor**, whose names are canonical.
+- **Tempo takes Dynatrace's role.** With endpoints for Prometheus, Splunk and Tempo only (no Dynatrace), the live
+  stack has no Dynatrace and no experience tool. Tempo is then a vendor namespace in its own ids (its
+  `service.name`, e.g. `frontendservice` where Prometheus says `frontend`): `list_entities backend=tempo` lists them,
+  `get_entity_details` shows a service's span operations, and `query_metric` reads TraceQL metrics (p99 span latency
+  and error rate). Reconciliation links Tempo and Splunk ids to the Prometheus names from evidence; no vendor's
+  display name is taken as a canonical service.
+- **Call graph:** `mcp-grafana` has no service-graph tool, so `get_service_topology` searches the window's traces,
+  fetches up to `NIDAN_LIVE_TOPOLOGY_TRACES` (30) of them, and counts caller-to-callee calls between services. The
+  sample size is recorded in each topology observation.
+
+## Web page (ingestion and investigation)
+
+**Windows:** double-click **`Start Nidan.bat`**. It starts the server on this computer only (`127.0.0.1:8000`) and
+opens the page; close its window to stop. It uses the Python named in a one-line, git-ignored `.nidan-python` file
+(the full path to `python.exe`), else `.venv`, else `python`. Elsewhere:
+
+```bash
+python -m uvicorn nidan.api.main:app --host 127.0.0.1 --port 8000 --workers 1
+```
+
+Everything else is done from the page:
+
+- **Ingestion tab.** *Prepare catalog* (once), then pick an incident, *Preview & replay* (what each tool will receive
+  and when the fault starts), *Start replay* (with a confirmation: it writes to Prometheus, Tempo and Splunk). Each
+  replay shows its timeline and **per-tool progress in %** (Prometheus, Tempo, Splunk), *Stop* / *Resume* (within about
+  2 hours), *Verify* (reads Prometheus back), and buttons that hand it to the Investigation tab. Replays run inside the
+  server; closing the server stops them where they are. Ingestion actions are accepted only from this computer.
+- **Investigation tab.** *Live backends* with a **live target**: an application's last `NIDAN_LIVE_WINDOW_MINUTES`
+  up to now (as a real alert; run it after the fault time while the replay plays), or a completed replay's whole
+  window. Whatever was chosen on the Ingestion tab is pre-selected. The **reasoning model** is chosen per run:
+  *Offline · rule-based (free)* or *Hosted · model set in .env (paid)*, which asks for confirmation.
+
+API endpoints: `/health`, `/cases`, `POST /investigate`, `POST /investigate/live` (`run_id` or `namespace`, plus
+`provider`), `GET /replays`, `/ingest/incidents`, `POST /ingest/catalog`, `/ingest/preview/{incident}`,
+`/ingest/replays` (`GET`; `POST` to start), `POST /ingest/replays/{run_id}/stop|resume|verify`, `POST /alert` and
+`/metrics`. `docker/docker-compose.yml` runs the API with Prometheus and Grafana.
 
 ## Repository layout
 

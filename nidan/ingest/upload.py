@@ -19,7 +19,7 @@ import json
 import ssl
 import threading
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -319,15 +319,31 @@ def _check(tool: str, response: httpx.Response) -> None:
 
 # ---------------------------------------------------------------- run files
 
+def _windows_retry(action: Callable[[], object]) -> object:
+    """Windows briefly refuses to replace a file another thread has open (the web UI reads progress files while
+    a replay rewrites them): retry for up to about a second instead of failing the replay or the page."""
+    for attempt in range(50):
+        try:
+            return action()
+        except PermissionError:
+            if attempt == 49:
+                raise
+            time.sleep(0.02)
+    return None
+
+
 def _read(path: Path, default: object) -> object:
-    return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else default
+    if not path.is_file():
+        return default
+    return json.loads(_windows_retry(lambda: path.read_text(encoding="utf-8")))
 
 
 def _write(path: Path, value: object) -> None:
+    """Write atomically (a reader never sees half a file): to a temporary file, then rename it over the target."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_suffix(path.suffix + ".tmp")
+    temporary = path.with_suffix(path.suffix + f".{threading.get_ident()}.tmp")  # one per writer thread
     temporary.write_text(json.dumps(value, indent=1, sort_keys=True) + "\n", encoding="utf-8")
-    temporary.replace(path)
+    _windows_retry(lambda: temporary.replace(path))
 
 
 @dataclass(frozen=True)
@@ -375,6 +391,29 @@ class Run:
         return cls(run_id, CaseSlot(**record["slot"]), record["splunk_ids"], live_dir)
 
 
+def completed_replays(live_dir: Path = LIVE_DIR) -> list[dict[str, object]]:
+    """Replays that reached every tool in full, newest first: the only ones worth investigating.
+
+    Reads the agent-safe replays.json only (incident number, application, window, signals), never the
+    private run files, so nothing here names the case.
+    """
+    entries = [entry for entry in _read(live_dir / REPLAYS_FILE.name, []) if entry.get("complete") is True]
+    return sorted(entries, key=lambda entry: str(entry["window_start"]), reverse=True)
+
+
+def completed_replay(run_id: str | None = None, live_dir: Path = LIVE_DIR) -> dict[str, object]:
+    """One completed replay by run id, or the newest one when no id is given."""
+    entries = completed_replays(live_dir)
+    if run_id is None:
+        if not entries:
+            raise FileNotFoundError("no completed replay; run 'python -m nidan.ingest replay INC-xxx' first")
+        return entries[0]
+    for entry in entries:
+        if entry["run_id"] == run_id:
+            return entry
+    raise FileNotFoundError(f"no completed replay called {run_id}; see 'python -m nidan.ingest status'")
+
+
 def new_run(slot: CaseSlot, splunk_ids: dict[str, str], live_dir: Path = LIVE_DIR) -> Run:
     """Name the run and refuse to overlap a replay of the same application still on screen."""
     for entry in _read(live_dir / REPLAYS_FILE.name, []):
@@ -403,10 +442,13 @@ def replay_tool(
     stop: threading.Event,
     report: Callable[[str], None],
     splunk_daily_mb: int = 4500,
+    items: list[Slice] | None = None,
 ) -> dict[str, int]:
-    """Send one tool's slices on schedule; returns {'records', 'requests'} sent by this call."""
+    """Send one tool's slices on schedule; returns {'records', 'requests'} sent by this call.
+
+    items: the tool's slices when already built (the web UI builds them once to show progress totals)."""
     url, headers = destination(tool)
-    items = slices(tool, run.slot, run.splunk_ids)
+    items = items if items is not None else slices(tool, run.slot, run.splunk_ids)
     progress = run.progress(tool)
     sent = {"records": 0, "requests": 0}
     next_report = 0
@@ -463,6 +505,7 @@ def replay(
     report: Callable[[str], None] = print,
     splunk_daily_mb: int = 4500,
     stop: threading.Event | None = None,
+    prepared: Mapping[str, list[Slice]] | None = None,
 ) -> dict[str, dict[str, int]]:
     """Run every applicable tool side by side on the same clock; any failure stops them all."""
     stop = stop or threading.Event()
@@ -476,7 +519,8 @@ def replay(
         http = client or client_for(tool)  # one connection pool per tool thread
         try:
             results[tool] = replay_tool(tool, run, sender=Sender(http, sleep), clock=clock, sleep=sleep,
-                                        stop=stop, report=report, splunk_daily_mb=splunk_daily_mb)
+                                        stop=stop, report=report, splunk_daily_mb=splunk_daily_mb,
+                                        items=(prepared or {}).get(tool))
         except BaseException as exc:  # noqa: BLE001 - re-raised in the caller's thread below
             errors.append(exc)
             stop.set()
@@ -511,23 +555,32 @@ def prometheus_query_url() -> str:
 
 
 def prometheus_samples(slot: CaseSlot, client: httpx.Client) -> int | None:
-    """Samples Prometheus holds inside this replay's window; None when the token cannot read."""
-    if not settings.prometheus_remote_write_url or not settings.prometheus_remote_write_token.get_secret_value():
+    """Samples Prometheus holds inside this replay's window; None when no token can read.
+
+    Uses the metrics:read token when configured (the remote-write token is usually write-only). Counted one
+    replayed metric family at a time: count_over_time drops metric names, so over several metrics at once the
+    series of one service would share a label set and Prometheus rejects the query.
+    """
+    token = (settings.prometheus_read_token.get_secret_value()
+             or settings.prometheus_remote_write_token.get_secret_value())
+    if not settings.prometheus_remote_write_url or not token:
         return None
     seconds = (slot.slot_end_ns - slot.slot_start_ns) // NS_PER_S + 2
-    response = client.get(
-        prometheus_query_url(),
-        params={"query": f'sum(count_over_time({{namespace="{slot.namespace}"}}[{seconds}s]))',
-                "time": f"{slot.slot_end_ns / NS_PER_S + 1:.3f}"},
-        auth=(settings.prometheus_remote_write_username.strip().strip('"'),
-              settings.prometheus_remote_write_token.get_secret_value()),
-    )
-    if response.status_code in {401, 403}:
-        return None
-    if response.is_error:
-        raise UploadError(f"prometheus read: HTTP {response.status_code}: {response.text[:300]}")
-    result = response.json().get("data", {}).get("result", [])
-    return int(float(result[0]["value"][1])) if result else 0
+    total = 0
+    for name in sorted({records.metric_name(family) for family in records.METRIC_FAMILIES}):
+        response = client.get(
+            prometheus_query_url(),
+            params={"query": f'sum(count_over_time({name}{{namespace="{slot.namespace}"}}[{seconds}s]))',
+                    "time": f"{slot.slot_end_ns / NS_PER_S + 1:.3f}"},
+            auth=(settings.prometheus_remote_write_username.strip().strip('"'), token),
+        )
+        if response.status_code in {401, 403}:
+            return None
+        if response.is_error:
+            raise UploadError(f"prometheus read: HTTP {response.status_code}: {response.text[:300]}")
+        result = response.json().get("data", {}).get("result", [])
+        total += int(float(result[0]["value"][1])) if result else 0
+    return total
 
 
 def manual_checks(slot: CaseSlot) -> list[str]:

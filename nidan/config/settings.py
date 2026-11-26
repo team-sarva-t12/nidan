@@ -125,6 +125,9 @@ class Settings(BaseSettings):
     prometheus_remote_write_url: str = Field(default="", exclude=True)
     prometheus_remote_write_username: str = Field(default="", exclude=True)
     prometheus_remote_write_token: SecretStr = Field(default=SecretStr(""), exclude=True)
+    # Live Prometheus reads over HTTPS (Grafana Cloud has no token-based Prometheus MCP server): an access-policy
+    # token scoped metrics:read, used with the instance id above against the query API beside the write path.
+    prometheus_read_token: SecretStr = Field(default=SecretStr(""), exclude=True)
     splunk_hec_url: str = Field(default="", exclude=True)
     splunk_hec_token: SecretStr = Field(default=SecretStr(""), exclude=True)
     splunk_index: str = Field(default="main", exclude=True)
@@ -132,6 +135,17 @@ class Settings(BaseSettings):
     # data/live/splunk_hec_cert.pem when present, else normal public-CA verification (paid Splunk Cloud).
     splunk_hec_certificate: str = Field(default="", exclude=True)
     mcp_protocol_version: str = "2025-03-26"
+    # Versions this client can speak, accepted when a server answers initialize with a newer one than
+    # requested (MCP's negotiation rule). Splunk's MCP Server 2.x answers only 2025-11-25. Transport
+    # only: Nidan's client uses no feature that differs between these versions.
+    mcp_accepted_protocol_versions: tuple[str, ...] = Field(
+        default=("2025-03-26", "2025-06-18", "2025-11-25"), exclude=True
+    )
+    # Tools Nidan calls although their server does not mark them read-only, per backend. Only for a tool
+    # whose every argument Nidan's own code generates and validates against a fixed read grammar (Splunk's
+    # splunk_run_query runs any SPL, so Splunk marks it destructive; Nidan sends only validate_spl reads).
+    # Pair it with a search-only Splunk role. Example: {"splunk": ["splunk_run_query"]}.
+    mcp_reviewed_tools: dict[str, tuple[str, ...]] = Field(default_factory=dict, exclude=True)
     mcp_timeout_s: float = Field(default=15.0, gt=0, allow_inf_nan=False)
     mcp_max_response_bytes: int = Field(default=2_000_000, gt=0)
     live_window_minutes: int = Field(default=30, ge=10, le=120)
@@ -139,6 +153,12 @@ class Settings(BaseSettings):
     live_scope: str = "prod"
     live_metric: str = "container_cpu_usage_seconds_total"
     live_dynatrace_metric: str = "dt.service.request.response_time"
+    # Grafana Cloud through Grafana's MCP server (mcp-grafana): the datasource UIDs it queries (Grafana Cloud's
+    # provisioned ones by default) and how many traces the Tempo call graph is built from. Transport and
+    # sampling for the live stack only (the benchmark never reads them), so excluded from fingerprints.
+    live_prometheus_datasource_uid: str = Field(default="grafanacloud-prom", exclude=True)
+    live_tempo_datasource_uid: str = Field(default="grafanacloud-traces", exclude=True)
+    live_topology_traces: int = Field(default=30, ge=1, le=100, exclude=True)
     api_max_investigations: int = Field(default=32, gt=0)
     api_workers: int = Field(default=2, ge=1, le=8)
     alert_dedup_seconds: int = Field(default=300, gt=0)

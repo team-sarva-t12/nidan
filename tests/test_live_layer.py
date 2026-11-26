@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import math
+import re
 from collections.abc import Callable
 
 import httpx
@@ -10,10 +12,12 @@ import pytest
 
 from nidan.access.live_tools import (
     LiveTool,
+    LiveWindow,
     _records,
     build_dql,
     build_promql,
     build_spl,
+    build_splunk_listing,
     validate_dql,
     validate_promql,
     validate_spl,
@@ -26,10 +30,13 @@ from nidan.models import ToolError
 class FakeServer:
     """Expose controlled protocol replies so tests can assert which requests actually crossed HTTP."""
 
-    def __init__(self, *, sse: bool = False, read_only: bool = True) -> None:
+    def __init__(self, *, sse: bool = False, read_only: bool = True, destructive: bool = False,
+                 version: str = "2025-03-26") -> None:
         self.requests: list[tuple[dict, dict]] = []
         self.sse = sse
         self.read_only = read_only
+        self.destructive = destructive
+        self.version = version
         self.result: dict = {"structuredContent": {"records": []}}
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
@@ -39,13 +46,13 @@ class FakeServer:
         if "id" not in body:
             return httpx.Response(202)
         if method == "initialize":
-            result = {"protocolVersion": "2025-03-26", "capabilities": {"tools": {}}}
+            result = {"protocolVersion": self.version, "capabilities": {"tools": {}}}
         elif method == "tools/list":
             result = {
                 "tools": [
                     {
                         "name": "search",
-                        "annotations": {"readOnlyHint": self.read_only},
+                        "annotations": {"readOnlyHint": self.read_only, "destructiveHint": self.destructive},
                         "inputSchema": {
                             "type": "object",
                             "required": ["query"],
@@ -97,6 +104,33 @@ def test_mcp_refuses_mutation_unknown_tools_and_bad_arguments(readonly: bool, na
         client.call_tool(name, args)
     assert not any(body["method"] == "tools/call" for body, _headers in server.requests)
     client.close()
+
+
+def test_mcp_accepts_a_newer_supported_version_and_then_speaks_it() -> None:
+    """Splunk's MCP Server answers 2025-11-25 to any request; MCP lets the client continue if it speaks it."""
+    server = FakeServer(version="2025-11-25")
+    client = MCPClient("https://vendor.test/mcp", transport=httpx.MockTransport(server))
+    client.call_tool("search", {"query": "bounded read"})
+    assert server.requests[0][0]["params"]["protocolVersion"] == "2025-03-26", "still asks for the configured one"
+    assert client.protocol_version == "2025-11-25"
+    assert all(headers["mcp-protocol-version"] == "2025-11-25" for _body, headers in server.requests[1:])
+    client.close()
+
+
+def test_reviewed_tool_runs_despite_destructive_annotation_but_keeps_every_other_check() -> None:
+    """Decision A: an explicitly reviewed tool (Splunk's splunk_run_query) bypasses only the annotation check."""
+    server = FakeServer(read_only=False, destructive=True)
+    unreviewed = MCPClient("https://vendor.test/mcp", transport=httpx.MockTransport(server))
+    with pytest.raises(ToolError, match="not explicitly read-only"):
+        unreviewed.call_tool("search", {"query": "x"})
+    reviewed = MCPClient("https://vendor.test/mcp", transport=httpx.MockTransport(server), reviewed_tools={"search"})
+    assert reviewed.call_tool("search", {"query": "x"}) == server.result
+    for name, args in (("search", {}), ("search", {"query": "x", "write": True}), ("other", {"query": "x"})):
+        with pytest.raises(ToolError):
+            reviewed.call_tool(name, args)
+    assert sum(body["method"] == "tools/call" for body, _headers in server.requests) == 1
+    unreviewed.close()
+    reviewed.close()
 
 
 @pytest.mark.parametrize("kind", ["timeout", "http", "json", "id", "rpc", "media", "version", "oversize"])
@@ -477,9 +511,566 @@ def test_live_responses_cannot_escape_the_requested_identifier(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     tool = LiveTool(name, {}, case_id="scope-test")
-    monkeypatch.setattr(tool, "_read", lambda backend, operation, arguments: records)
+    monkeypatch.setattr(tool, "_read", lambda backend, operation, arguments, vendor_arguments=None: records)
     with pytest.raises(ToolError, match="outside the requested identifier"):
         tool(**arguments)
+REPLAY = {"run_id": "INC-076-20261126T1322", "namespace": "online-boutique",
+          "window_start": "2026-11-26T13:22:00+00:00", "window_end": "2026-11-26T13:46:00.175868+00:00"}
+EARLIEST, LATEST = "1795699320", "1795700762"  # 13:22:00 and 13:46:01 (+1: latest is exclusive)
+
+
+class SplunkMCP:
+    """Splunk MCP Server 2.1.0 as observed on the trial stack: answers only protocol 2025-11-25, issues no
+    session id, marks splunk_run_query destructive, and wraps rows in {"results": [...]} as JSON text."""
+
+    def __init__(self) -> None:
+        self.calls: list[dict] = []
+        self.versions: list[str] = []
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        self.versions.append(request.headers.get("mcp-protocol-version", ""))
+        if "id" not in body:
+            return httpx.Response(202)
+        if body["method"] == "initialize":
+            result = {"protocolVersion": "2025-11-25", "capabilities": {"tools": {}},
+                      "serverInfo": {"name": "Splunk_MCP_Server", "version": "2.1.0"}}
+        elif body["method"] == "tools/list":
+            run_query = {"name": "splunk_run_query",
+                         "inputSchema": {"type": "object", "required": ["query"],
+                                         "properties": {key: {"type": "string"} for key in
+                                                        ("query", "earliest_time", "latest_time", "app")}
+                                         | {"row_limit": {"type": "integer", "maximum": 1000}}},
+                         "annotations": {"readOnlyHint": False, "destructiveHint": True, "openWorldHint": False}}
+            indexes = {"name": "splunk_get_indexes", "inputSchema": {"type": "object", "properties": {}},
+                       "annotations": {"readOnlyHint": True, "destructiveHint": False}}
+            result = {"tools": [indexes, run_query]}
+        else:
+            arguments = body["params"]["arguments"]
+            self.calls.append(arguments)
+            if arguments["query"].startswith("| tstats"):
+                rows = [{"service_id": "app:cartservice:prod", "count": "17778"},
+                        {"service_id": "app:86a1b9:prod", "count": "20"}]
+            else:
+                service = re.search(r'service_id="([^"]+)"', arguments["query"])[1]
+                rows = [{"_raw": "NullPointerException at AdService.getAds(AdService.java:121)", "level": "error",
+                         "_time": "2026-11-26T13:45:59.969+00:00", "service_id": service, "_sourcetype": "rcaeval:log"},
+                        {"_raw": "request complete", "_time": "2026-11-26T13:45:59.893+00:00", "service_id": service}]
+            text = json.dumps({"results": rows, "truncated": False, "total_rows": len(rows)})
+            result = {"content": [{"type": "text", "text": text}]}
+        return httpx.Response(200, json={"jsonrpc": "2.0", "id": body["id"], "result": result})
+
+
+def test_replay_window_spl_is_absolute_scoped_and_validated() -> None:
+    window = LiveWindow.from_replay(REPLAY)
+    search = build_spl("app:cartservice:prod", window)
+    listing = build_splunk_listing(window)
+    assert search == (f'index="main" namespace="online-boutique" service_id="app:cartservice:prod" '
+                      f"earliest={EARLIEST} latest={LATEST} | head 1000 | fields _time _raw service_id level")
+    assert listing == (f'| tstats count where index="main" namespace="online-boutique" '
+                       f"earliest={EARLIEST} latest={LATEST} by service_id")
+    validate_spl(search)
+    validate_spl(listing)
+    for tampered in (
+        search.replace(f"earliest={EARLIEST}", "earliest=-30m"),  # relative start, absolute end
+        search.replace(f"earliest={EARLIEST}", "earliest=1795600000"),  # longer than 6 hours
+        search + " | delete",
+        search.replace("| fields _time _raw service_id level", "| outputlookup stolen"),
+        listing + " | collect index=main",
+        listing.replace("tstats count", "tstats sum(x)"),
+    ):
+        with pytest.raises(ToolError):
+            validate_spl(tampered)
+    with pytest.raises(ToolError, match="6 hours"):
+        LiveWindow.from_replay({**REPLAY, "window_end": "2026-11-26T20:00:00+00:00"})
+    with pytest.raises(ToolError):
+        LiveWindow.from_replay({**REPLAY, "namespace": 'online-boutique" OR index=*'})
+
+
+def test_splunk_mcp_server_lists_ids_and_reads_logs_inside_the_replay_window() -> None:
+    server = SplunkMCP()
+    client = MCPClient("https://splunk.test/mcp", transport=httpx.MockTransport(server),
+                       reviewed_tools={"splunk_run_query"})
+    window = LiveWindow.from_replay(REPLAY)
+    entities = LiveTool("list_entities", {"splunk": client}, case_id="live", window=window)(backend="splunk")
+    assert [(item.payload["backend_id"], item.payload["display_name"]) for item in entities] == [
+        ("app:cartservice:prod", "cartservice"), ("app:86a1b9:prod", "86a1b9")]
+    assert all(item.service == "unknown" for item in entities), "only reconciliation names a service"
+    logs = LiveTool("search_logs", {"splunk": client}, case_id="live", window=window)(service_id="app:86a1b9:prod")
+    records = logs[0].payload["records"]
+    assert records[0]["severity"] == "error" and records[0]["fault_signature"] == "code_exception"
+    assert records[0]["stack_frame"] == "AdService.java:121" and records[1]["severity"] == "info"
+    assert logs[0].query == build_spl("app:86a1b9:prod", window)
+    for call in server.calls:  # the vendor's own window and row cap match the SPL, not its -6h/100 defaults
+        assert (call["earliest_time"], call["latest_time"], call["row_limit"]) == (EARLIEST, LATEST, 1000)
+        validate_spl(call["query"])
+    assert set(server.versions[1:]) == {"2025-11-25"}
+    client.close()
+
+
+def test_splunk_run_query_is_refused_unless_reviewed() -> None:
+    server = SplunkMCP()
+    client = MCPClient("https://splunk.test/mcp", transport=httpx.MockTransport(server))
+    with pytest.raises(ToolError, match="not explicitly read-only"):
+        LiveTool("search_logs", {"splunk": client}, case_id="live")(service_id="app:86a1b9:prod")
+    assert server.calls == []
+    client.close()
+
+
+START_S = 1795699320  # 13:22:00 UTC, the replay window's start
+GRAFANA_REQUIRED = {"query_prometheus": ["datasourceUid", "expr", "endTime"],
+                    "list_prometheus_label_values": ["datasourceUid", "labelName"],
+                    "search_tempo_traces": ["datasourceUid", "query"], "get_tempo_trace": ["datasourceUid", "trace_id"],
+                    "list_tempo_attribute_values": ["datasourceUid", "name"],
+                    "query_tempo_metrics": ["datasourceUid", "query"]}
+TRACES = ("16f46b37c99b7d8c962cb8d5d65befde", "2c1d34e8b0aa4f6f9e1b7c3d5a6f8e90")
+
+
+def _cpu(service: str, step: int) -> float:
+    """checkoutservice's CPU jumps at the fault (step 48 of 97); the others stay flat."""
+    base = 0.1 + 0.002 * math.sin(step)
+    return base + (0.8 if service == "checkoutservice" and step >= 48 else 0.0)
+
+
+class GrafanaMCP:
+    """mcp-grafana 2.3.0 as its source defines it: read-only Prometheus and Tempo tools, JSON replies in a text
+    block, and for get_tempo_trace a differently shaped trace-viewer payload in structuredContent."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, dict]] = []
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        if "id" not in body:
+            return httpx.Response(202)
+        if body["method"] == "initialize":
+            result = {"protocolVersion": body["params"]["protocolVersion"], "capabilities": {"tools": {}},
+                      "serverInfo": {"name": "mcp-grafana", "version": "2.3.0"}}
+        elif body["method"] == "tools/list":
+            result = {"tools": [{"name": name, "inputSchema": {"type": "object", "required": required},
+                                 "annotations": {"readOnlyHint": True, "destructiveHint": False}}
+                                for name, required in GRAFANA_REQUIRED.items()]}
+        else:
+            name, args = body["params"]["name"], body["params"]["arguments"]
+            self.calls.append((name, args))
+            reply, structured = self.reply(name, args), None
+            if name == "get_tempo_trace":
+                structured = {"traceId": args["trace_id"], "spans": [{"id": "x", "serviceName": "decoy"}]}
+            result = {"content": [{"type": "text", "text": json.dumps(reply)}]}
+            if structured:
+                result["structuredContent"] = structured
+        return httpx.Response(200, json={"jsonrpc": "2.0", "id": body["id"], "result": result})
+
+    @staticmethod
+    def reply(name: str, args: dict) -> object:
+        if name == "query_prometheus":
+            return {"data": [{"metric": {"__name__": "container_cpu_usage_seconds_total", "service": service,
+                                         "namespace": "online-boutique"},
+                              "values": [[START_S + 15 * step, str(_cpu(service, step))] for step in range(97)]}
+                             for service in ("checkoutservice", "frontend", "paymentservice")]}
+        if name == "list_prometheus_label_values":
+            return ["checkoutservice", "frontend", "paymentservice"]
+        if name == "list_tempo_attribute_values" and args["name"] == "resource.service.name":
+            return {"tagValues": [{"type": "string", "value": value}
+                                  for value in ("checkoutservice", "frontendservice", "paymentservice")]}
+        if name == "list_tempo_attribute_values":
+            return {"tagValues": [{"type": "string", "value": "hipstershop.CheckoutService/PlaceOrder"}]}
+        if name == "search_tempo_traces":
+            return {"traces": [{"traceID": trace, "rootServiceName": "frontendservice"} for trace in TRACES]}
+        if name == "get_tempo_trace":
+            return {"traceId": args["trace_id"], "services": [
+                {"serviceName": "frontendservice", "spans": [{"spanId": "a1", "name": "GET /cart"}]},
+                {"serviceName": "checkoutservice", "spans": [{"spanId": "b1", "parentSpanId": "a1"},
+                                                             {"spanId": "b2", "parentSpanId": "b1"}]},
+                {"serviceName": "paymentservice", "spans": [{"spanId": "c1", "parentSpanId": "b2"}]}]}
+        return {"series": [{"labels": {}, "samples": [{"timestampMs": (START_S + 60 * step) * 1000,
+                                                        "value": 0.05 + step / 100} for step in range(3)]}]}
+
+
+def test_mcp_grafana_prometheus_reads_the_replay_window_as_a_range_query() -> None:
+    server = GrafanaMCP()
+    client = MCPClient("https://grafana.test/mcp", transport=httpx.MockTransport(server))
+    window = LiveWindow.from_replay(REPLAY)
+    anomalies = LiveTool("detect_anomalies", {"prometheus": client}, case_id="live", window=window, apm="tempo")()
+    assert {item.service for item in anomalies} == {"checkoutservice"}
+    name, args = server.calls[0]
+    assert name == "query_prometheus" and args == {
+        "datasourceUid": "grafanacloud-prom", "expr": 'container_cpu_usage_seconds_total{namespace="online-boutique"}',
+        "queryType": "range", "startTime": "2026-11-26T13:22:00Z", "endTime": "2026-11-26T13:46:01Z",
+        "stepSeconds": 15}
+    entities = LiveTool("list_entities", {"prometheus": client}, case_id="live", window=window)(backend="prometheus")
+    assert [(item.payload["backend_id"], item.service) for item in entities][0] == (
+        "k8s_container:checkoutservice", "checkoutservice")
+    assert server.calls[-1][1]["matches"] == ['{namespace="online-boutique"}']
+    client.close()
+
+
+def test_tempo_plays_dynatrace_role_in_its_own_ids() -> None:
+    server = GrafanaMCP()
+    client = MCPClient("https://grafana.test/mcp", transport=httpx.MockTransport(server))
+    window = LiveWindow.from_replay(REPLAY)
+
+    def tool(name: str) -> LiveTool:
+        return LiveTool(name, {"tempo": client}, case_id="live", window=window, apm="tempo")
+
+    listing = tool("list_entities")(backend="tempo")
+    assert [item.payload["display_name"] for item in listing] == ["checkoutservice", "frontendservice",
+                                                                  "paymentservice"]
+    assert all(item.service == "unknown" for item in listing), "Tempo's name is a vendor id, not a service"
+    detail = tool("get_entity_details")(entity_id="checkoutservice")[0]
+    assert detail.payload["operations"] == ["hipstershop.CheckoutService/PlaceOrder"]
+    metric = tool("query_metric")(entity_id="checkoutservice")[0]
+    assert {row["metric"] for row in metric.payload["samples"]} == {"tempo_span_duration_p99_seconds",
+                                                                    "tempo_span_errors_per_second"}
+    queries = [args["query"] for name, args in server.calls if name == "query_tempo_metrics"]
+    assert queries == ['{ resource.service.namespace = "online-boutique" && resource.service.name = '
+                       '"checkoutservice" } | quantile_over_time(span:duration, .99)',
+                       '{ resource.service.namespace = "online-boutique" && resource.service.name = '
+                       '"checkoutservice" && status = error } | rate()']
+    edges = tool("get_service_topology")(namespace="tempo")
+    assert [(e.payload["caller"], e.payload["callee"], e.payload["call_count"]) for e in edges] == [
+        ("checkoutservice", "paymentservice", 2), ("frontendservice", "checkoutservice", 2)], "decoy ignored"
+    assert "2 sampled traces" in edges[0].query
+    assert all(args["start"] == "2026-11-26T13:22:00Z" and args["end"] == "2026-11-26T13:46:01Z"
+               for _name, args in server.calls)
+    assert "Tempo" in tool("query_metric").description and "Dynatrace" not in tool("query_metric").description
+    for bad in ("SERVICE-ABC", 'checkout" || true'):
+        with pytest.raises(ToolError, match="tempo namespace"):
+            tool("query_metric")(entity_id=bad)
+    with pytest.raises(ToolError, match="tempo namespace"):
+        tool("get_service_topology")(namespace="dynatrace")
+    client.close()
+
+
+TEMPO_TOOLS = {  # Grafana Cloud Traces' own MCP server, as its tools/list showed (all read-only)
+    "get-attribute-values": ["name", "filter-query"],
+    "traceql-search": ["query", "start", "end"],
+    "get-trace": ["trace_id", "start", "end"],
+    "traceql-metrics-instant": ["query", "start", "end"],
+    "traceql-metrics-range": ["query", "start", "end"],
+}
+
+
+class TempoNativeMCP:
+    """Grafana Cloud Traces' MCP server with the reply shapes a real probe of the INC-076 replay returned."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, dict]] = []
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        if "id" not in body:
+            return httpx.Response(202)
+        if body["method"] == "initialize":
+            result = {"protocolVersion": "2025-03-26", "capabilities": {"tools": {}}}
+        elif body["method"] == "tools/list":
+            result = {"tools": [{"name": name, "annotations": {"readOnlyHint": True, "destructiveHint": False},
+                                 "inputSchema": {"type": "object", "required": [args[0]],
+                                                 "properties": {arg: {"type": "string"} for arg in args}}}
+                                for name, args in TEMPO_TOOLS.items()]}
+        else:
+            name, args = body["params"]["name"], body["params"]["arguments"]
+            self.calls.append((name, args))
+            result = {"content": [{"type": "text", "text": json.dumps(self.reply(name, args))}]}
+        return httpx.Response(200, json={"jsonrpc": "2.0", "id": body["id"], "result": result})
+
+    @staticmethod
+    def reply(name: str, args: dict) -> object:
+        def label(key: str, value: str) -> dict:
+            return {"labels": [{"key": key, "value": {"stringValue": value}}], "value": 10}
+
+        if name == "get-attribute-values":
+            return {"tagValues": {}}  # no time range: an older replay is outside its default window
+        if name == "traceql-metrics-instant" and "by (resource.service.name)" in args["query"]:
+            return {"series": [label("resource.service.name", value)
+                               for value in ("checkoutservice", "frontendservice", "paymentservice")]}
+        if name == "traceql-metrics-instant":
+            return {"series": [label("name", "hipstershop.CheckoutService/PlaceOrder")]}
+        if name == "traceql-search":
+            return {"traces": [{"traceID": "1052b1e8d21f5e0a1a6c25c72879fb", "rootServiceName": "frontendservice"}],
+                    "metrics": {}}
+        if name == "get-trace":
+            return {"trace": {"traceId": "001052b1e8d21f5e0a1a6c25c72879fb", "services": [
+                {"serviceName": "frontendservice", "scopes": [{"name": "s", "spans": [{"spanId": "a1"}]}]},
+                {"serviceName": "checkoutservice", "scopes": [{"name": "s", "spans": [
+                    {"spanId": "b1", "parentSpanId": "a1"}, {"spanId": "b2", "parentSpanId": "b1"}]}]},
+                {"serviceName": "paymentservice", "scopes": [{"name": "s", "spans": [
+                    {"spanId": "c1", "parentSpanId": "b2"}]}]}]}, "status": {}}
+        return {"series": [{"labels": [{"key": "p", "value": {"doubleValue": 0.99}}],
+                            "samples": [{"timestampMs": str(START_S * 1000)},  # an empty step: no value
+                                        {"timestampMs": str((START_S + 5) * 1000), "value": 2.147483648}]}],
+                "step": 5000}
+
+
+def test_grafana_cloud_traces_own_mcp_server_serves_tempo_in_dynatrace_role() -> None:
+    server = TempoNativeMCP()
+    client = MCPClient("https://stack.grafana.net/tempo/api/mcp", transport=httpx.MockTransport(server))
+    window = LiveWindow.from_replay(REPLAY)
+
+    def tool(name: str) -> LiveTool:
+        return LiveTool(name, {"tempo": client}, case_id="live", window=window, apm="tempo")
+
+    listing = tool("list_entities")(backend="tempo")
+    assert [item.payload["backend_id"] for item in listing] == ["checkoutservice", "frontendservice", "paymentservice"]
+    assert "count_over_time() by (resource.service.name)" in listing[0].query, "counted over the window"
+    detail = tool("get_entity_details")(entity_id="checkoutservice")[0]
+    assert detail.payload["operations"] == ["hipstershop.CheckoutService/PlaceOrder"]
+    metric = tool("query_metric")(entity_id="checkoutservice")[0]
+    assert [row["value"] for row in metric.payload["samples"]] == [2.147483648, 2.147483648], "empty steps skipped"
+    edges = tool("get_service_topology")(namespace="tempo")
+    assert [(e.payload["caller"], e.payload["callee"]) for e in edges] == [
+        ("checkoutservice", "paymentservice"), ("frontendservice", "checkoutservice")]
+    names = {name for name, _args in server.calls}
+    assert "get-attribute-values" not in names, "its missing time range would hide an older replay"
+    for name, args in server.calls:  # only declared arguments: no datasourceUid, limit or type
+        assert set(args) <= set(TEMPO_TOOLS[name]), (name, args)
+        assert (args["start"], args["end"]) == ("2026-11-26T13:22:00Z", "2026-11-26T13:46:01Z")
+    client.close()
+
+
+class PrometheusAPI:
+    """Grafana Cloud's Prometheus query API (.../api/prom/api/v1/...), in the standard Prometheus envelope."""
+
+    def __init__(self, status: int = 200) -> None:
+        self.requests: list[httpx.Request] = []
+        self.status = status
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        self.requests.append(request)
+        if self.status != 200:
+            return httpx.Response(self.status, text="unauthorized: token secret-value lacks scope")
+        if request.url.path.endswith("/api/v1/query_range"):
+            matrix = GrafanaMCP.reply("query_prometheus", {})["data"]
+            return httpx.Response(200, json={"status": "success", "data": {"resultType": "matrix", "result": matrix}})
+        if request.url.path.endswith("/api/v1/label/service/values"):
+            return httpx.Response(200, json={"status": "success", "data": ["checkoutservice", "frontend"]})
+        return httpx.Response(404)
+
+
+def _prometheus(server: PrometheusAPI) -> object:
+    from nidan.access.live_tools import PrometheusHTTP
+
+    return PrometheusHTTP("https://prometheus-prod-43.grafana.net/api/prom", "3799708", "read-token",
+                          transport=httpx.MockTransport(server))
+
+
+def test_prometheus_over_https_reads_the_replay_window_with_two_fixed_gets() -> None:
+    server = PrometheusAPI()
+    reader = _prometheus(server)
+    window = LiveWindow.from_replay(REPLAY)
+    anomalies = LiveTool("detect_anomalies", {}, case_id="live", window=window, apm="tempo",
+                         prometheus_http=reader)()
+    assert {item.service for item in anomalies} == {"checkoutservice"}
+    assert anomalies[0].query.startswith('container_cpu_usage_seconds_total{namespace="online-boutique"} from')
+    entities = LiveTool("list_entities", {}, case_id="live", window=window, prometheus_http=reader)(
+        backend="prometheus")
+    assert [(item.payload["backend_id"], item.service) for item in entities] == [
+        ("k8s_container:checkoutservice", "checkoutservice"), ("k8s_container:frontend", "frontend")]
+    first, second = server.requests
+    assert first.method == second.method == "GET"
+    assert first.url.path == "/api/prom/api/v1/query_range" and dict(first.url.params) == {
+        "query": 'container_cpu_usage_seconds_total{namespace="online-boutique"}',
+        "start": "2026-11-26T13:22:00Z", "end": "2026-11-26T13:46:01Z", "step": "15"}
+    assert second.url.path == "/api/prom/api/v1/label/service/values"
+    assert dict(second.url.params)["match[]"] == '{namespace="online-boutique"}'
+    assert first.headers["authorization"].startswith("Basic ")
+    reader.close()
+
+
+def test_prometheus_https_failures_are_tool_errors_without_secrets(monkeypatch: pytest.MonkeyPatch) -> None:
+    from nidan.access import live_tools
+    from nidan.access.live_tools import PrometheusHTTP
+
+    window = LiveWindow.from_replay(REPLAY)
+    reader = _prometheus(PrometheusAPI(status=401))
+    with pytest.raises(ToolError, match="metrics:read") as error:
+        LiveTool("detect_anomalies", {}, case_id="live", window=window, prometheus_http=reader)()
+    assert "secret" not in str(error.value) and "read-token" not in str(error.value)
+    monkeypatch.setattr(live_tools, "settings", Settings(_env_file=None, mcp_max_response_bytes=100))
+    with pytest.raises(ToolError, match="byte limit"):
+        _prometheus(PrometheusAPI()).query_range("x", "a", "b", 15)
+    for url in ("http://prometheus.test/api/prom", "https://user:pass@prometheus.test/api/prom"):
+        with pytest.raises(ValueError, match="HTTPS"):
+            PrometheusHTTP(url, "id", "token")
+    assert PrometheusHTTP.from_settings() is None, "no read token configured"
+
+
+def test_prometheus_mcp_samples_are_not_cut_by_the_log_row_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    """17 services x 97 steps is ~1,650 samples: a 1,000-row cap would silently drop whole services."""
+    from nidan.access import live_tools
+
+    monkeypatch.setattr(live_tools, "settings", Settings(_env_file=None, live_result_limit=100))
+    server = GrafanaMCP()
+    client = MCPClient("https://grafana.test/mcp", transport=httpx.MockTransport(server))
+    tool = LiveTool("detect_anomalies", {"prometheus": client}, case_id="live", window=LiveWindow.from_replay(REPLAY))
+    rows = tool._read("prometheus", "query", {"query": "x"}, {"query_prometheus": {"datasourceUid": "u",
+                                                                                     "expr": "x", "endTime": "e"}})
+    assert len(rows) == 3 * 97
+    client.close()
+
+
+def test_three_tool_stack_with_prometheus_over_https_and_tempo_on_its_own_mcp_server() -> None:
+    from nidan.agent.graph import investigate_case
+    from nidan.agent.llm import OfflineProvider
+
+    tempo, splunk, prometheus = TempoNativeMCP(), SplunkMCP(), PrometheusAPI()
+    clients = {"tempo": MCPClient("https://stack.grafana.net/tempo/api/mcp", transport=httpx.MockTransport(tempo)),
+               "splunk": MCPClient("https://splunk.test/mcp", transport=httpx.MockTransport(splunk),
+                                   reviewed_tools={"splunk_run_query"})}
+    reader = _prometheus(prometheus)
+    case = {"case_id": "live-3", "data_source": "live", "mcp_clients": clients, "prometheus_http": reader,
+            "live_window": REPLAY, "live_backends": ["prometheus", "splunk", "tempo"]}
+    try:
+        verdict = investigate_case(case, provider=OfflineProvider())
+    finally:
+        for client in clients.values():
+            client.close()
+        reader.close()
+    assert "checkoutservice" in verdict.answer
+    assert any(link.backend == "tempo" and link.backend_id == "checkoutservice" for link in verdict.entity_map.values())
+    assert {request.url.path.rsplit("/", 1)[-1] for request in prometheus.requests} == {"query_range", "values"}
+    assert tempo.calls and splunk.calls
+
+
+def test_api_accepts_prometheus_over_https_in_place_of_an_mcp_endpoint(tmp_path, monkeypatch) -> None:
+    from fastapi.testclient import TestClient
+
+    from nidan.access import live_tools
+    from nidan.api import main
+
+    monkeypatch.chdir(tmp_path)
+    started = []
+    monkeypatch.setattr(main.Investigations, "start", lambda self, case: started.append(case) or {"ok": "yes"})
+    two = {name: f"https://{name}.test/mcp" for name in ("splunk", "tempo")}
+    monkeypatch.setattr(main, "settings", Settings(_env_file=None, mcp_endpoints=two))
+    monkeypatch.setattr(live_tools, "settings", Settings(_env_file=None, mcp_endpoints=two))
+    with TestClient(main.create_app()) as client:
+        response = client.post("/investigate/live")
+        assert response.status_code == 503 and "NIDAN_PROMETHEUS_READ_TOKEN" in response.json()["detail"]
+    https = Settings(_env_file=None, mcp_endpoints=two, prometheus_read_token="t",
+                     prometheus_remote_write_url="https://prometheus-prod-43.grafana.net/api/prom/push")
+    monkeypatch.setattr(main, "settings", https)
+    monkeypatch.setattr(live_tools, "settings", https)
+    with TestClient(main.create_app()) as client:
+        assert client.post("/investigate/live").status_code == 202
+        assert started[-1]["live_backends"] == ["prometheus", "splunk", "tempo"]
+
+
+def test_live_stack_names_services_only_from_the_prometheus_anchor() -> None:
+    from nidan.access.tools import make_observation
+    from nidan.agent.nodes import _known_services
+
+    def obs(kind: str, source: str, service: str, payload: dict) -> object:
+        return make_observation(case_id="c", kind=kind, source=source, service=service, summary="s", payload=payload)
+
+    observations = [
+        obs("anomaly", "prometheus", "checkoutservice", {}),
+        obs("entity", "prometheus", "frontend", {"backend_id": "k8s_container:frontend", "display_name": "frontend"}),
+        obs("entity", "splunk", "unknown", {"backend_id": "app:86a1b9:prod", "display_name": "86a1b9"}),
+        obs("entity", "tempo", "unknown", {"backend_id": "frontendservice", "display_name": "frontendservice"}),
+        obs("topology", "tempo", "frontendservice", {"caller": "frontendservice", "callee": "checkoutservice",
+                                                     "call_count": 2}),
+    ]
+    assert _known_services(observations, anchor_only=True) == ["checkoutservice", "frontend"]
+    assert "frontendservice" in _known_services(observations), "fixtures and benchmark keep their rule"
+
+
+def test_three_tool_live_investigation_runs_end_to_end_without_dynatrace_or_experience() -> None:
+    from nidan.agent.graph import investigate_case
+    from nidan.agent.llm import OfflineProvider
+
+    grafana, splunk = GrafanaMCP(), SplunkMCP()
+    clients = {
+        "prometheus": MCPClient("https://prometheus.test/mcp", transport=httpx.MockTransport(grafana)),
+        "tempo": MCPClient("https://tempo.test/mcp", transport=httpx.MockTransport(grafana)),
+        "splunk": MCPClient("https://splunk.test/mcp", transport=httpx.MockTransport(splunk),
+                            reviewed_tools={"splunk_run_query"}),
+    }
+    case = {"case_id": "live-3", "data_source": "live", "mcp_clients": clients, "live_window": REPLAY,
+            "live_backends": ["prometheus", "splunk", "tempo"]}
+    try:
+        verdict = investigate_case(case, provider=OfflineProvider())
+    finally:
+        for client in clients.values():
+            client.close()
+    assert "checkoutservice" in verdict.answer
+    assert verdict.claims and all(claim.verified for claim in verdict.claims)
+    assert {link.backend for link in verdict.entity_map.values()} <= {"prometheus", "splunk", "tempo"}
+    assert any(link.backend == "tempo" and link.backend_id == "checkoutservice" for link in verdict.entity_map.values())
+    called = {name for name, _args in grafana.calls}
+    assert {"query_prometheus", "search_tempo_traces", "get_tempo_trace", "list_tempo_attribute_values",
+            "query_tempo_metrics", "list_prometheus_label_values"} <= called
+    assert splunk.calls, "logs were read from Splunk"
+
+
+def test_api_runs_the_three_tool_stack_without_dynatrace_or_experience(tmp_path, monkeypatch) -> None:
+    from fastapi.testclient import TestClient
+
+    from nidan.api import main
+
+    monkeypatch.chdir(tmp_path)
+    started = []
+    monkeypatch.setattr(main.Investigations, "start", lambda self, case: started.append(case) or {"ok": "yes"})
+    three = {name: f"https://{name}.test/mcp" for name in ("prometheus", "splunk", "tempo")}
+    monkeypatch.setattr(main, "settings", Settings(_env_file=None, mcp_endpoints=three))
+    with TestClient(main.create_app()) as client:
+        assert client.post("/investigate/live").status_code == 202
+        assert started[-1]["live_backends"] == ["prometheus", "splunk", "tempo"]
+    monkeypatch.setattr(main, "settings", Settings(_env_file=None, mcp_endpoints={"prometheus": "https://p.test/mcp",
+                                                                                 "splunk": "https://s.test/mcp"}))
+    with TestClient(main.create_app()) as client:
+        response = client.post("/investigate/live")
+        assert response.status_code == 503 and "tempo" in response.json()["detail"]
+
+
+def _replays(root, entries: list[dict]) -> None:
+    live = root / "data" / "live"
+    live.mkdir(parents=True)
+    (live / "replays.json").write_text(json.dumps(entries), encoding="utf-8")
+
+
+def test_only_completed_replays_can_be_investigated_newest_first(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from nidan.ingest import upload
+
+    monkeypatch.chdir(tmp_path)
+    with pytest.raises(FileNotFoundError, match="no completed replay"):
+        upload.completed_replay()
+    stopped = {**REPLAY, "run_id": "INC-076-20261126T1250", "window_start": "2026-11-26T12:50:00+00:00",
+               "complete": False}
+    older = {**REPLAY, "run_id": "INC-086-20261125T0900", "window_start": "2026-11-25T09:00:00+00:00",
+             "complete": True}
+    _replays(tmp_path, [stopped, older, {**REPLAY, "complete": True}])
+    assert [entry["run_id"] for entry in upload.completed_replays()] == [REPLAY["run_id"], older["run_id"]]
+    assert upload.completed_replay()["run_id"] == REPLAY["run_id"]
+    assert upload.completed_replay(older["run_id"]) == older
+    with pytest.raises(FileNotFoundError, match="no completed replay called"):
+        upload.completed_replay(stopped["run_id"])
+
+
+def test_api_pins_a_live_investigation_to_a_completed_replay(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from fastapi.testclient import TestClient
+
+    from nidan.api import main
+
+    monkeypatch.chdir(tmp_path)
+    _replays(tmp_path, [{**REPLAY, "incident": "INC-076", "signals": ["metrics"], "complete": True}])
+    endpoints = {name: f"https://{name}.test/mcp" for name in ("splunk", "dynatrace", "prometheus", "tempo",
+                                                                "experience")}
+    monkeypatch.setattr(main, "settings", Settings(_env_file=None, mcp_endpoints=endpoints))
+    started = []
+    monkeypatch.setattr(main.Investigations, "start", lambda self, case: started.append(case) or {"ok": "yes"})
+    with TestClient(main.create_app()) as client:
+        assert [entry["run_id"] for entry in client.get("/replays").json()] == [REPLAY["run_id"]]
+        page = client.get("/").text
+        assert 'id="ingest-tab"' in page and 'id="ingestion"' in page and 'id="target"' in page
+        assert "/ingest/replays" in page and 'id="model"' in page
+        assert client.post("/investigate/live", json={"run_id": REPLAY["run_id"]}).status_code == 202
+        assert started[-1]["live_window"] == {key: REPLAY[key] for key in REPLAY}
+        assert client.post("/investigate/live").status_code == 202 and "live_window" not in started[-1]
+        assert client.post("/investigate/live", json={"run_id": "INC-099-20261126T0000"}).status_code == 404
+        assert client.post("/investigate/live", json={"run_id": "../../etc"}).status_code == 422
+
+
 def test_live_knowledge_documents_use_the_same_blind_payload_as_fixture_tools(monkeypatch: pytest.MonkeyPatch) -> None:
     from nidan.access import live_tools
     from nidan.knowledge import store
