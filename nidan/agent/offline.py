@@ -82,8 +82,9 @@ class OfflineReasoner:
                 ]
                 matched = matches[0] if len(matches) == 1 else None
                 backend_id = str(payload.get("backend_id", ""))
-                if matched and backend_id and not _has_link(links, "dynatrace", backend_id):
-                    links.append(_link(matched, "dynatrace", backend_id, "metric_correlation", item))
+                backend = str(item.get("source") or "dynatrace")  # Dynatrace, or Tempo in its role on a live stack
+                if matched and backend_id and not _has_link(links, backend, backend_id):
+                    links.append(_link(matched, backend, backend_id, "metric_correlation", item))
 
             strongest_service = candidate_services[0]
             user_facing_service = _user_facing_service(topology, known_services)

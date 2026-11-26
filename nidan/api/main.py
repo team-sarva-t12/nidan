@@ -9,27 +9,32 @@ import threading
 import time
 import uuid
 from collections import OrderedDict
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncIterator, Callable, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import structlog
-from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi import Depends, FastAPI, HTTPException, Query, Request
+from fastapi import Path as FastAPIPath
 from fastapi.responses import FileResponse, Response
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sse_starlette.sse import EventSourceResponse
 
+from nidan.access.live_tools import PrometheusHTTP
 from nidan.access.mcp import MCPClient
 from nidan.agent.graph import build_investigation_graph, telemetry
-from nidan.agent.llm import build_provider
+from nidan.agent.llm import OfflineProvider, build_provider
 from nidan.api.alerts import AlertDeduplicator, normalize_alerts
 from nidan.config.settings import settings
 from nidan.data.fixtures import load_fixture_suite
 from nidan.data.rcaeval import rcaeval_inventory, load_rcaeval_suite
 from nidan.eval.runner import save_run
 from nidan.eval.scoring import score_case
+from nidan.ingest import upload
+from nidan.ingest.service import ReplayManager
 from nidan.models import GroundTruth, Observation, Verdict
 
 _LOG = structlog.get_logger(__name__)
@@ -40,6 +45,56 @@ class InvestigationRequest(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
     case_id: str = Field(min_length=1, max_length=200)
+    # 'offline': the free rule-based reasoner for this run; 'configured': the provider set in .env.
+    provider: Literal["offline", "configured"] = "configured"
+
+
+class LiveInvestigationRequest(BaseModel):
+    """What a live investigation reads: one completed replay's window (run_id), or one application's last
+    live_window_minutes up to now (namespace), as for a real alert. Neither: settings.live_scope, now."""
+
+    model_config = ConfigDict(extra="forbid")
+    run_id: str | None = Field(default=None, pattern=r"^INC-\d{3}-\d{8}T\d{4}$")
+    namespace: str | None = Field(default=None, pattern=r"^[a-z0-9][a-z0-9-]{0,62}$")
+    provider: Literal["offline", "configured"] = "configured"
+
+    @model_validator(mode="after")
+    def _one_target(self) -> LiveInvestigationRequest:
+        if self.run_id and self.namespace:
+            raise ValueError("give a replay run_id or an application namespace, not both")
+        return self
+
+
+class ReplayRequest(BaseModel):
+    """Start replaying one incident into Prometheus, Tempo and Splunk."""
+
+    model_config = ConfigDict(extra="forbid")
+    incident: str = Field(pattern=r"^INC-\d{3}$")
+    lead_seconds: int = Field(default=60, ge=30, le=600)
+
+
+_RUN_ID = r"^INC-\d{3}-\d{8}T\d{4}$"
+_LOCAL_HOSTS = {"127.0.0.1", "::1", "localhost", "testclient"}
+
+
+def _local_only(request: Request) -> None:
+    """Ingestion writes to external tools, so it is accepted only from this computer (the server also listens
+    only on 127.0.0.1). Production would put a login in front instead. No client address at all means an
+    in-process or Unix-socket caller, which is local too; over TCP the server always reports one."""
+    if request.client is not None and request.client.host not in _LOCAL_HOSTS:
+        raise HTTPException(403, "Ingestion actions are allowed only from this computer")
+
+
+def _ingest_errors(action: Callable[[], object]) -> object:
+    """Map ingestion failures to HTTP errors whose messages the page can show as they are."""
+    try:
+        return action()
+    except FileNotFoundError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    except KeyError as exc:
+        raise HTTPException(404, f"unknown incident or replay: {exc.args[0] if exc.args else ''}") from exc
+    except (upload.UploadError, ValueError) as exc:
+        raise HTTPException(409, str(exc)) from exc
 
 
 def _jsonable(value: object) -> Any:
@@ -84,10 +139,16 @@ class Investigations:
                     headers = {
                         key: value.get_secret_value() for key, value in settings.mcp_headers.get(name, {}).items()
                     }
-                    clients[name] = MCPClient(url, headers=headers)
+                    clients[name] = MCPClient(
+                        url, headers=headers, reviewed_tools=settings.mcp_reviewed_tools.get(name, ())
+                    )
                 case["mcp_clients"] = clients
+                if "prometheus" not in clients:
+                    prometheus_http = PrometheusHTTP.from_settings()
+                    if prometheus_http is not None:
+                        case["prometheus_http"] = prometheus_http
             case["trace_id"] = identity
-            provider = build_provider()
+            provider = OfflineProvider() if case.get("provider_choice") == "offline" else build_provider()
             self._emit(
                 job,
                 "started",
@@ -138,6 +199,9 @@ class Investigations:
                 "verdict": verdict.model_dump(mode="json"),
                 "metrics": metrics,
             }
+            for key in ("live_window", "live_backends"):  # what a live investigation read, and from where
+                if case.get(key):
+                    record[key] = case[key]
             path = save_run(record)
             self._emit(
                 job, "complete", {"verdict": verdict.model_dump(mode="json"), "metrics": metrics, "record": str(path)}
@@ -150,6 +214,8 @@ class Investigations:
         finally:
             for client in clients.values():
                 client.close()
+            if isinstance(case.get("prometheus_http"), PrometheusHTTP):
+                case["prometheus_http"].close()
             with self.lock:
                 job["done"] = True
 
@@ -166,9 +232,11 @@ def create_app() -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         app.state.investigations = Investigations()
+        app.state.replays = ReplayManager()
         try:
             yield
         finally:
+            app.state.replays.shutdown()  # replays stop where they are; Resume continues them later
             app.state.investigations.executor.shutdown(wait=True, cancel_futures=True)
 
     app = FastAPI(title="Nidan", lifespan=lifespan)
@@ -187,14 +255,42 @@ def create_app() -> FastAPI:
                 return case
         raise HTTPException(404, "Unknown case")
 
-    def live_case() -> dict[str, object]:
-        required = {"splunk", "dynatrace", "prometheus", "tempo"}
-        if settings.enable_experience:
-            required.add("experience")
+    def live_case(run_id: str | None = None, namespace: str | None = None) -> dict[str, object]:
+        """A live case: one completed replay's window (run_id); one application's last live_window_minutes up to
+        now (namespace), as a real alert would; or, with neither, settings.live_scope over the same minutes.
+
+        Two stacks: the four-vendor one (a Dynatrace endpoint is configured), or Prometheus + Splunk + Tempo,
+        where Tempo plays Dynatrace's role and there is no experience tool.
+        """
+        if "dynatrace" in settings.mcp_endpoints:
+            required = {"splunk", "dynatrace", "prometheus", "tempo"}
+            if settings.enable_experience:
+                required.add("experience")
+        else:
+            required = {"prometheus", "splunk", "tempo"}
         missing = required - settings.mcp_endpoints.keys()
+        if "dynatrace" not in required and "prometheus" in missing and PrometheusHTTP.configured():
+            missing.discard("prometheus")  # read over HTTPS with NIDAN_PROMETHEUS_READ_TOKEN instead of MCP
         if missing:
-            raise HTTPException(503, "Configure MCP endpoints for: " + ", ".join(sorted(missing)))
-        return {"case_id": "live-" + uuid.uuid4().hex, "data_source": "live"}
+            raise HTTPException(503, "Configure MCP endpoints for: " + ", ".join(sorted(missing))
+                                + (" (Prometheus: an MCP endpoint, or NIDAN_PROMETHEUS_READ_TOKEN for HTTPS)"
+                                   if "prometheus" in missing else ""))
+        case: dict[str, object] = {"case_id": "live-" + uuid.uuid4().hex, "data_source": "live"}
+        if "dynatrace" not in required:  # the four-vendor live path stays exactly as it was
+            case["live_backends"] = ["prometheus", "splunk", "tempo"]
+        if run_id is not None:
+            try:
+                entry = upload.completed_replay(run_id)
+            except FileNotFoundError as exc:
+                raise HTTPException(404, "Unknown or incomplete replay") from exc
+            case["live_window"] = {key: entry[key] for key in ("run_id", "namespace", "window_start", "window_end")}
+        elif namespace is not None:
+            # "Now" for one application, fixed when the investigation starts: every tool reads the same minutes.
+            end = datetime.now(UTC)
+            start = end - timedelta(minutes=settings.live_window_minutes)
+            case["live_window"] = {"run_id": None, "namespace": namespace,
+                                   "window_start": start.isoformat(), "window_end": end.isoformat()}
+        return case
 
     @app.get("/")
     def viewer() -> FileResponse:
@@ -208,6 +304,7 @@ def create_app() -> FastAPI:
             "provider": settings.llm_provider,
             "prompt_version": settings.prompt_version,
             "live_configured": bool(settings.mcp_endpoints),
+            "live_window_minutes": settings.live_window_minutes,
             "storage": "json_files",
             "limitations": [
                 "Live vendors require verified MCP schemas and credentials.",
@@ -223,11 +320,52 @@ def create_app() -> FastAPI:
 
     @app.post("/investigate", status_code=202)
     def start_investigation(body: InvestigationRequest, request: Request) -> dict[str, str]:
-        return request.app.state.investigations.start(select_case(body.case_id))
+        return request.app.state.investigations.start({**select_case(body.case_id), "provider_choice": body.provider})
+
+    @app.get("/replays")
+    def list_replays() -> list[dict[str, object]]:
+        """Completed replays a live investigation can be pinned to (agent-safe fields only)."""
+        return upload.completed_replays()
 
     @app.post("/investigate/live", status_code=202)
-    def start_live(request: Request) -> dict[str, str]:
-        return request.app.state.investigations.start(live_case())
+    def start_live(request: Request, body: LiveInvestigationRequest | None = None) -> dict[str, str]:
+        case = live_case(body.run_id if body else None, body.namespace if body else None)
+        case["provider_choice"] = body.provider if body else "configured"
+        return request.app.state.investigations.start(case)
+
+    # ------------------------------------------------------------ ingestion (Ingestion tab of the page)
+
+    @app.get("/ingest/incidents")
+    def ingest_incidents(request: Request) -> object:
+        return request.app.state.replays.incidents()
+
+    @app.post("/ingest/catalog", dependencies=[Depends(_local_only)])
+    def ingest_catalog(request: Request) -> object:
+        return _ingest_errors(request.app.state.replays.build_catalog)
+
+    @app.get("/ingest/preview/{incident}")
+    def ingest_preview(request: Request, incident: str = FastAPIPath(pattern=r"^INC-\d{3}$")) -> object:
+        return _ingest_errors(lambda: request.app.state.replays.preview(incident))
+
+    @app.get("/ingest/replays")
+    def ingest_replays(request: Request) -> object:
+        return _ingest_errors(request.app.state.replays.replays)
+
+    @app.post("/ingest/replays", status_code=202, dependencies=[Depends(_local_only)])
+    def ingest_start(body: ReplayRequest, request: Request) -> object:
+        return _ingest_errors(lambda: request.app.state.replays.start(body.incident, body.lead_seconds))
+
+    @app.post("/ingest/replays/{run_id}/stop", dependencies=[Depends(_local_only)])
+    def ingest_stop(request: Request, run_id: str = FastAPIPath(pattern=_RUN_ID)) -> object:
+        return _ingest_errors(lambda: request.app.state.replays.stop(run_id))
+
+    @app.post("/ingest/replays/{run_id}/resume", status_code=202, dependencies=[Depends(_local_only)])
+    def ingest_resume(request: Request, run_id: str = FastAPIPath(pattern=_RUN_ID)) -> object:
+        return _ingest_errors(lambda: request.app.state.replays.resume(run_id))
+
+    @app.post("/ingest/replays/{run_id}/verify", dependencies=[Depends(_local_only)])
+    def ingest_verify(request: Request, run_id: str = FastAPIPath(pattern=_RUN_ID)) -> object:
+        return _ingest_errors(lambda: request.app.state.replays.verify(run_id))
 
     @app.get("/investigate")
     async def stream(

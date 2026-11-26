@@ -91,9 +91,31 @@ _OUTPUT_SCHEMAS: dict[str, dict[str, object]] = {
 class ReasoningNodes:
     """Bind reasoning tasks to one governed provider and one read-only tool registry."""
 
-    def __init__(self, provider: Provider, registry: ToolRegistry) -> None:
+    def __init__(
+        self, provider: Provider, registry: ToolRegistry, *, vendor_backends: Sequence[str] | None = None
+    ) -> None:
+        """vendor_backends: a live stack's vendor namespaces, e.g. ('prometheus', 'splunk', 'tempo').
+
+        None (fixtures, benchmark): the frozen four-vendor setup, unchanged. On a live stack, canonical service
+        names come only from the Prometheus anchor (anomalies and its listing): a live vendor's display names
+        and Tempo's trace names are vendor ids to reconcile, not services. Where the stack has Tempo but no
+        Dynatrace, Tempo plays Dynatrace's role (service details and service metrics, in its own ids).
+        """
         self.provider = provider
         self.registry = registry
+        self._backends = tuple(vendor_backends) if vendor_backends else None
+        backends = set(self._backends or ())
+        self._apm = "tempo" if "tempo" in backends and "dynatrace" not in backends else "dynatrace"
+
+    def _known(self, observations: Sequence[Observation]) -> list[str]:
+        return _known_services(observations, anchor_only=self._backends is not None)
+
+    def _schema(self, task: str) -> dict[str, object]:
+        """The task's reply schema, naming the backends this stack actually has."""
+        schema = _OUTPUT_SCHEMAS[task]
+        if task == "reconcile" and self._backends is not None:
+            return {"links": [{**schema["links"][0], "backend": " | ".join(self._backends)}]}
+        return schema
 
     def reconcile(self, state: Mapping[str, Any]) -> dict[str, object]:
         """Link vendor identifiers only when cited evidence supports the canonical service."""
@@ -104,7 +126,7 @@ class ReasoningNodes:
             self._collect_entity_evidence(observations)
         except ToolError as exc:
             errors.append(str(exc))
-        known_services = _known_services(observations)
+        known_services = self._known(observations)
         if settings.reconcile_mode == "naive":
             links = _name_only_links(observations, known_services)
             return {
@@ -115,7 +137,7 @@ class ReasoningNodes:
             }
         request = {
             "task": "reconcile",
-            "output_schema": _OUTPUT_SCHEMAS["reconcile"],
+            "output_schema": self._schema("reconcile"),
             "known_services": known_services,
             "observations": [_dump(item) for item in observations],
         }
@@ -147,7 +169,7 @@ class ReasoningNodes:
         request = {
             "task": "hypothesise",
             "output_schema": _OUTPUT_SCHEMAS["hypothesise"],
-            "known_services": _known_services(observations),
+            "known_services": self._known(observations),
             "observations": [_dump(item) for item in observations],
             "excluded_services": [item.suspected_service for item in previous],
         }
@@ -266,7 +288,7 @@ class ReasoningNodes:
         request = {
             "task": "propagate",
             "output_schema": _OUTPUT_SCHEMAS["propagate"],
-            "known_services": _known_services(observations),
+            "known_services": self._known(observations),
             "observations": [_dump(item) for item in observations],
             "hypotheses": [item.model_dump(mode="json") for item in state.get("hypotheses", [])],
         }
@@ -278,7 +300,7 @@ class ReasoningNodes:
         return {
             "answer": str(answer),
             "draft_claims": claims,
-            "ranking": _ranking(result, _known_services(observations), reasoning_errors),
+            "ranking": _ranking(result, self._known(observations), reasoning_errors),
             "cost_inr": response.cost_inr,
             "reasoning_errors": reasoning_errors,
         }
@@ -361,9 +383,12 @@ class ReasoningNodes:
         cap changes fanout without translating any foreign vendor identifiers.
         """
         present_backends = {item.source for item in observations if item.kind == "entity"}
-        backends = ("prometheus", "splunk", "dynatrace")
-        if settings.enable_experience:
-            backends += ("experience",)
+        if self._backends is not None:  # a live stack lists exactly the vendors it has
+            backends = tuple(name for name in self._backends if name != "experience" or settings.enable_experience)
+        else:
+            backends = ("prometheus", "splunk", "dynatrace")
+            if settings.enable_experience:
+                backends += ("experience",)
         for backend in backends:
             if backend in present_backends:
                 continue
@@ -386,22 +411,36 @@ class ReasoningNodes:
             if isinstance(backend_id, str):
                 entity_ids.setdefault(observation.source, []).append(backend_id)
         existing = {(item.kind, item.source, item.payload.get("backend_id")) for item in observations}
-        for backend_id in entity_ids.get("dynatrace", [])[: settings.entity_probe_limit]:
-            if ("entity_detail", "dynatrace", backend_id) not in existing:
+        apm = self._apm  # Dynatrace, or Tempo in its role on the 3-tool live stack
+        for backend_id in entity_ids.get(apm, [])[: settings.entity_probe_limit]:
+            if ("entity_detail", apm, backend_id) not in existing:
                 observations.extend(self.registry.call("get_entity_details", entity_id=backend_id))
-            if ("metric", "dynatrace", backend_id) not in existing:
+            if ("metric", apm, backend_id) not in existing:
                 observations.extend(self.registry.call("query_metric", entity_id=backend_id))
         for backend_id in entity_ids.get("splunk", [])[: settings.entity_probe_limit]:
             if ("logs", "splunk", backend_id) not in existing:
                 observations.extend(self.registry.call("search_logs", service_id=backend_id))
 
 
-def _known_services(observations: Sequence[Observation]) -> list[str]:
+def _known_services(observations: Sequence[Observation], *, anchor_only: bool = False) -> list[str]:
     """Collect canonical service names; only anchor-namespace (tempo) edges carry them.
 
     Dynatrace topology speaks Dynatrace ids, so admitting its endpoints would put vendor
     identifiers into the canonical service list and blur the reconciliation boundary.
+
+    anchor_only (live stacks): only Prometheus, the anchor, names services. Real vendors do not share its
+    names (Tempo says 'frontendservice' for Prometheus' 'frontend'; Splunk lists opaque app ids), so their
+    topology endpoints and display names stay vendor ids for reconciliation to link.
     """
+    if anchor_only:
+        services = {item.service for item in observations if item.kind == "anomaly" and item.service != "unknown"}
+        services.update(
+            str(item.payload["display_name"])
+            for item in observations
+            if item.kind == "entity" and item.source == "prometheus"
+            and isinstance(item.payload.get("display_name"), str) and item.payload["display_name"]
+        )
+        return sorted(services)
     services = {
         endpoint
         for item in observations

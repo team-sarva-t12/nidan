@@ -408,7 +408,11 @@ def build_investigation_graph(
         and settings.langfuse_capture_live_tool_data
     )
     registry = ToolRegistry(tools, capture_tool_content=capture_live_tool_content)
-    reasoning = ReasoningNodes(selected_provider, registry)
+    # A live stack names the vendors it has (e.g. Prometheus, Splunk, Tempo); fixtures and the benchmark
+    # keep the frozen four-vendor setup (None).
+    live_backends = case.get("live_backends") if case.get("data_source") == "live" else None
+    vendor_backends = tuple(live_backends) if isinstance(live_backends, (list, tuple)) and live_backends else None
+    reasoning = ReasoningNodes(selected_provider, registry, vendor_backends=vendor_backends)
     builder = StateGraph(InvestigationState)
     requested_trace = str(case.get("trace_id") or "")
     # OTLP trace ids are 32 lowercase hex characters; anything else gets a fresh id.
@@ -498,7 +502,7 @@ def build_investigation_graph(
 
     def impact(state: InvestigationState) -> dict[str, object]:
         """Reserve tool capacity for reconciliation and search when experience catalogues are large."""
-        if not settings.enable_experience:
+        if not settings.enable_experience or (vendor_backends is not None and "experience" not in vendor_backends):
             return {"observations": []}
         listings = registry.call("list_entities", backend="experience")
         observations = list(listings)

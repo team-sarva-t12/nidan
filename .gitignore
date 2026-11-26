@@ -12,6 +12,8 @@ __pycache__/
 .venv/
 venv/
 *.egg-info/
+# This machine's Python for "Start Nidan.bat" (one line: the full path to python.exe)
+.nidan-python
 
 # OS and editor files
 .DS_Store

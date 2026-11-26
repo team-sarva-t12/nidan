@@ -118,6 +118,34 @@ def test_one_shift_keeps_metrics_logs_and_traces_in_sync(rcaeval: Path) -> None:
     assert "travelDate=2023-01-01 00:00:00" in events[1]["message"], "business dates are left alone"
 
 
+def test_every_timestamp_format_in_log_text_moves_and_business_dates_stay(rcaeval: Path) -> None:
+    """Formats found in RCAEval logs: ISO (Java/Go/Mongo), Redis, HTTP Date, nginx local time, Unix epoch."""
+    slot = _slot(rcaeval)
+    shift = slot.shift_ns // 10**9
+    at = datetime.fromtimestamp(T0 + 34 + shift, UTC)  # the replayed instant of 21:24:40 UTC
+    local8 = datetime.fromtimestamp(T0 + 34 + shift + 8 * 3600, UTC)  # the same instant at +08:00
+    cases = {
+        "1:M 15 Jan 2024 21:24:40.139 * DB saved on disk": f"1:M {at:%d %b %Y %H:%M:%S}.139 * DB saved on disk",
+        "Date: Mon, 15 Jan 2024 21:24:40 GMT": f"Date: {at:%a, %d %b %Y %H:%M:%S} GMT",
+        '127.0.0.6 - - [16/Jan/2024:05:24:40 +0800] "GET /" 200': f'127.0.0.6 - - [{local8:%d/%b/%Y:%H:%M:%S} +0800] '
+                                                                  '"GET /" 200',
+        "ts=2024-01-15T21:24:40.299983714Z caller=x": f"ts={at:%Y-%m-%dT%H:%M:%S}.299983714Z caller=x",
+        '{"$date":"2024-01-16T05:24:40.157+08:00"}': f'{{"$date":"{local8:%Y-%m-%dT%H:%M:%S}.157+08:00"}}',
+        '{"t":1705353880,"i":1} at 1705353880123': f'{{"t":{T0 + 34 + shift},"i":1}} at {T0 + 34 + shift}123',
+    }
+    today = datetime.fromtimestamp(slot.slot_start_ns / 10**9, UTC)  # the replay's own day
+    cases |= {  # business dates on the incident's day (2024-01-15) move by whole days: "today" stays "today"
+        "trip on Mon Jan 15 00:00:00 GMT 2024": f"trip on {today:%a %b %d} 00:00:00 GMT {today:%Y}",
+        "The handle date is 2024-01-15": f"The handle date is {today:%Y-%m-%d}",
+        "startup at 2024-01-15 02:00:00": f"startup at {today:%Y-%m-%d} 02:00:00",
+    }
+    for original, expected in cases.items():
+        assert records.shift_embedded_timestamps(original, slot) == expected, original
+    for business in ("travelDate=2023-01-01 00:00:00", "foods/2021-07-14/Shang", "Left ticket 1601124384",
+                     "transaction_id: 17e9fe99-d358", "redis 1:M 1 Jan 2020 10:00:00", "Mon Jan 01 00:00:00 GMT 2024"):
+        assert records.shift_embedded_timestamps(business, slot) == business, business
+
+
 def test_metrics_are_scraped_every_15_seconds_with_prometheus_names(rcaeval: Path) -> None:
     points = records.metric_points(_slot(rcaeval), 15)
 
@@ -336,11 +364,14 @@ def test_prometheus_read_back_counts_samples_or_reports_no_access(rcaeval: Path,
 
     def ok(request: httpx.Request) -> httpx.Response:
         queries.append(request)
-        return httpx.Response(200, json={"status": "success", "data": {"result": [{"value": [0, "8"]}]}})
+        found = "container_cpu_usage_seconds_total{" in request.url.params["query"]
+        return httpx.Response(200, json={"status": "success",
+                                         "data": {"result": [{"value": [0, "8"]}] if found else []}})
 
     assert upload.prometheus_samples(slot, httpx.Client(transport=httpx.MockTransport(ok))) == 8
     assert queries[0].url.path == "/api/prom/api/v1/query"
-    assert 'namespace="online-boutique"' in queries[0].url.params["query"]
+    assert len(queries) == len(records.METRIC_FAMILIES), "one query per metric family (names never collide)"
+    assert all('{namespace="online-boutique"}' in request.url.params["query"] for request in queries)
     denied = httpx.Client(transport=httpx.MockTransport(lambda request: httpx.Response(401)))
     assert upload.prometheus_samples(slot, denied) is None
 
@@ -409,3 +440,117 @@ def test_fingerprint_matches_openssl_format() -> None:
     assert upload.fingerprint(TEST_CERT.read_text(encoding="utf-8")) == (
         "D5:BB:A3:4B:95:9E:FF:C4:1A:DD:DF:5D:1C:C6:5F:42:E8:1C:40:A0:A5:10:7C:3C:C6:09:FD:D4:78:B6:1C:93"
     ), "same value openssl prints"
+
+
+# ---------------------------------------------------------------- web UI ingestion (Ingestion tab)
+
+def _wait(condition, seconds: float = 30.0) -> None:
+    deadline = time.monotonic() + seconds
+    while not condition():
+        assert time.monotonic() < deadline, "timed out"
+        time.sleep(0.05)
+
+
+def _manager(rcaeval: Path, live: Path, stack: FakeStack):
+    from nidan.ingest.service import ReplayManager
+
+    return ReplayManager(live, client=stack.client(), clock=stack.clock, sleep=stack.sleep, rcaeval_root=rcaeval)
+
+
+def test_ui_replays_prepare_preview_play_and_report_per_tool_progress(rcaeval: Path, tmp_path: Path,
+                                                                     monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(upload, "settings", _settings())
+    stack = FakeStack(NOW_NS / 10**9)
+    manager = _manager(rcaeval, tmp_path / "live", stack)
+    assert manager.incidents() == {"catalog_ready": False, "incidents": []}
+    with pytest.raises(FileNotFoundError):
+        manager.preview("INC-002")
+    ready = manager.build_catalog()
+    assert ready["catalog_ready"] and [row["incident"] for row in ready["incidents"]] == ["INC-001", "INC-002"]
+    preview = manager.preview("INC-002")
+    assert preview["tools"] == {"prometheus": {"records": 8, "requests": 4}, "tempo": {"records": 2, "requests": 1},
+                                "splunk": {"records": 2, "requests": 1}}
+    assert preview["fault_after_minutes"] == 0.3
+
+    started = manager.start("INC-002", lead_seconds=30)
+    assert started["state"] in {"preparing", "running"} and started["starts_in_s"] > 0
+    _wait(lambda: manager.describe(started["run_id"])["state"] == "complete")
+    final = manager.describe(started["run_id"])
+    assert {tool: (t["sent"], t["total"], t["percent"]) for tool, t in final["tools"].items()} == {
+        "prometheus": (8, 8, 100.0), "tempo": (2, 2, 100.0), "splunk": (2, 2, 100.0)}
+    assert final["complete"] and not final["resumable"] and final["fault_at"]
+    screen = json.dumps([ready, preview, manager.replays()])
+    for leak in ("checkoutservice", "RE2-OB", "_cpu", "frontend"):
+        assert leak not in screen, leak
+    with pytest.raises(upload.UploadError, match="already complete"):
+        manager.resume(started["run_id"])
+    with pytest.raises(upload.UploadError, match="occupies"):
+        manager.start("INC-002")
+
+
+def test_ui_replay_stops_and_resumes_after_a_server_restart(rcaeval: Path, tmp_path: Path,
+                                                            monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(upload, "settings", _settings())
+    live = tmp_path / "live"
+    slow = FakeStack(NOW_NS / 10**9, speed=1.0)  # real time: the replay is still waiting to start
+    first = _manager(rcaeval, live, slow)
+    first.build_catalog()
+    run_id = first.start("INC-002", lead_seconds=30)["run_id"]
+    _wait(lambda: first.describe(run_id)["state"] == "running")
+    first.stop(run_id)
+    _wait(lambda: first.describe(run_id)["state"] == "stopped")
+    assert first.describe(run_id)["resumable"]
+    first.shutdown()
+
+    fast = FakeStack(NOW_NS / 10**9)  # a new server process: same files, fresh manager
+    second = _manager(rcaeval, live, fast)
+    assert second.describe(run_id)["state"] == "stopped"
+    second.resume(run_id)
+    _wait(lambda: second.describe(run_id)["state"] == "complete")
+    assert sum(1 for tool, _at, _body in fast.received if tool == "prometheus") == 4, "every scrape sent once"
+
+
+def test_ui_ingestion_and_investigation_endpoints(rcaeval: Path, tmp_path: Path,
+                                                  monkeypatch: pytest.MonkeyPatch) -> None:
+    from types import SimpleNamespace
+
+    from fastapi import HTTPException
+    from fastapi.testclient import TestClient
+
+    from nidan.api import main
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(upload, "settings", _settings())
+    stack = FakeStack(NOW_NS / 10**9)
+    monkeypatch.setattr(main, "ReplayManager", lambda: _manager(rcaeval, tmp_path / "live", stack))
+    endpoints = {name: f"https://{name}.test/mcp" for name in ("prometheus", "splunk", "tempo")}
+    monkeypatch.setattr(main, "settings", Settings(_env_file=None, mcp_endpoints=endpoints))
+    started = []
+    monkeypatch.setattr(main.Investigations, "start", lambda self, case: started.append(case) or {"ok": "yes"})
+    with TestClient(main.create_app()) as client:
+        assert client.get("/ingest/incidents").json() == {"catalog_ready": False, "incidents": []}
+        assert client.get("/ingest/preview/INC-002").status_code == 409, "catalog not prepared"
+        prepared = client.post("/ingest/catalog")
+        assert prepared.status_code == 200 and prepared.json()["catalog_ready"], prepared.text
+        assert client.get("/ingest/preview/INC-002").json()["tools"]["prometheus"]["records"] == 8
+        assert client.get("/ingest/preview/INC-9").status_code == 422
+        assert client.post("/ingest/replays", json={"incident": "INC-099"}).status_code == 404
+        run = client.post("/ingest/replays", json={"incident": "INC-002", "lead_seconds": 30}).json()
+        _wait(lambda: client.get("/ingest/replays").json()[0]["state"] == "complete")
+        assert client.post("/ingest/replays", json={"incident": "INC-002"}).status_code == 409, "overlap"
+        assert client.post(f"/ingest/replays/{run['run_id']}/stop").status_code == 409, "not playing"
+
+        assert client.post("/investigate/live", json={"namespace": "online-boutique",
+                                                      "provider": "offline"}).status_code == 202
+        case = started[-1]
+        window = case["live_window"]
+        assert window["namespace"] == "online-boutique" and window["run_id"] is None
+        span = datetime.fromisoformat(window["window_end"]) - datetime.fromisoformat(window["window_start"])
+        assert span.total_seconds() == 30 * 60 and case["provider_choice"] == "offline"
+        assert client.post("/investigate/live", json={"namespace": "online-boutique",
+                                                      "run_id": run["run_id"]}).status_code == 422
+        assert client.post("/investigate", json={"case_id": "fixture-01", "provider": "offline"}).status_code == 202
+        assert started[-1]["provider_choice"] == "offline"
+    with pytest.raises(HTTPException) as error:
+        main._local_only(SimpleNamespace(client=SimpleNamespace(host="10.0.0.5")))
+    assert error.value.status_code == 403
