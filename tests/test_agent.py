@@ -233,6 +233,37 @@ def test_registry_records_expected_tool_failures() -> None:
     assert registry.audit_log[0]["success"] is False
 
 
+def test_registry_captures_tool_inputs_and_results_only_when_enabled() -> None:
+    class StubTool:
+        name = "search_logs"
+        description = "fixture logs"
+        read_only = True
+
+        def __call__(self, **kwargs: object) -> list[Observation]:
+            return [
+                Observation(
+                    observation_id="obs-1",
+                    kind="logs",
+                    source="splunk",
+                    service="checkout",
+                    summary="matching log",
+                    payload={"message": "connection timeout"},
+                )
+            ]
+
+    arguments = {"query": "service=checkout"}
+    without_capture = ToolRegistry([StubTool()])
+    without_capture.call("search_logs", **arguments)
+    assert "input" not in without_capture.audit_log[0]
+    assert "output" not in without_capture.audit_log[0]
+
+    with_capture = ToolRegistry([StubTool()], capture_tool_content=True)
+    with_capture.call("search_logs", **arguments)
+
+    assert with_capture.audit_log[0]["input"] == arguments
+    assert with_capture.audit_log[0]["output"][0]["payload"]["message"] == "connection timeout"
+
+
 def test_registry_audits_unknown_tool_attempts() -> None:
     """An unavailable tool call should be visible in the same audit trail as backend failures."""
     registry = ToolRegistry()
@@ -1653,10 +1684,27 @@ def _traced_run(monkeypatch: pytest.MonkeyPatch, provider: object, **overrides: 
 
     from nidan.agent import graph
 
+    case_data_source = str(overrides.pop("case_data_source", "fixtures"))
     monkeypatch.setattr(graph, "settings", Settings(_env_file=None, **_TRACING, **overrides))
     sent: list[list[dict]] = []
     monkeypatch.setattr(graph, "export_spans", lambda spans: sent.append(list(spans)) or True)
-    case = {**load_fixture_suite()[0], "trace_id": "0123456789abcdef0123456789abcdef"}
+    fixture_case = load_fixture_suite()[0]
+    case = {
+        **fixture_case,
+        "data_source": case_data_source,
+        "trace_id": "0123456789abcdef0123456789abcdef",
+    }
+    if case_data_source == "live":
+        from nidan.access import live_tools
+
+        monkeypatch.setattr(
+            live_tools,
+            "build_live_tools",
+            lambda _case, knowledge_store=None: build_fixture_tools(
+                fixture_case,
+                knowledge_store=knowledge_store,
+            ),
+        )
     context = {"session_id": "smoke-1", "tags": ["smoke"], "metadata": {"arm": "x"}}
     try:
         graph.build_investigation_graph(case, provider=provider, trace_context=context).invoke(
@@ -1686,13 +1734,29 @@ def test_trace_is_one_tree_of_stages_generations_and_tools(monkeypatch: pytest.M
     assert {"triage", "reconcile", "hypothesise", "propagate", "finalize"} <= {span["name"] for span in stages}
     kinds = {_attributes(span)["langfuse.observation.type"] for span in spans}
     assert kinds == {"agent", "span", "generation", "tool"}
+    stage_ids = {span["spanId"] for span in stages}
+    assert any(_attributes(span)["langfuse.observation.type"] == "tool" for span in spans)
     for span in spans:
         if span is not roots[0]:
             assert span["parentSpanId"] in by_id
         attributes = _attributes(span)
+        if attributes["langfuse.observation.type"] in {"generation", "tool"}:
+            assert span["parentSpanId"] in stage_ids
         assert attributes["langfuse.trace.name"] == "fixture-01"
         assert attributes["langfuse.session.id"] == "smoke-1"
     assert _attributes(roots[0])["langfuse.trace.metadata.arm"] == "x"
+
+
+def test_offline_generations_report_zero_cost(monkeypatch: pytest.MonkeyPatch) -> None:
+    from nidan.agent.llm import OfflineProvider
+
+    spans = _traced_run(monkeypatch, OfflineProvider())
+    generations = [span for span in spans if _attributes(span)["langfuse.observation.type"] == "generation"]
+
+    assert generations
+    for generation in generations:
+        attributes = _attributes(generation)
+        assert json.loads(attributes["langfuse.observation.cost_details"]) == {"total": 0.0}
 
 
 def test_generation_spans_carry_model_usage_and_cost_but_no_text_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1725,6 +1789,65 @@ def test_truncated_capture_sends_bounded_prompt_and_reply_text(monkeypatch: pyte
 
     assert "output_schema" in captured
     assert len(captured) <= 300 + len("... [+00000000 chars]")
+
+
+def test_live_tool_inputs_and_results_follow_capture_mode(monkeypatch: pytest.MonkeyPatch) -> None:
+    from nidan.agent.llm import OfflineProvider
+
+    spans = _traced_run(
+        monkeypatch,
+        OfflineProvider(),
+        case_data_source="live",
+        langfuse_capture_live_tool_data=True,
+        langfuse_capture_content="none",
+        langfuse_content_chars=300,
+    )
+    tool_spans = [span for span in spans if _attributes(span)["langfuse.observation.type"] == "tool"]
+
+    assert tool_spans
+    for span in tool_spans:
+        attributes = _attributes(span)
+        assert "langfuse.observation.input" in attributes
+        assert "langfuse.observation.output" in attributes
+        assert len(attributes["langfuse.observation.input"]) <= 300 + len("... [+00000000 chars]")
+        assert len(attributes["langfuse.observation.output"]) <= 300 + len("... [+00000000 chars]")
+    assert all(
+        "langfuse.observation.input" not in _attributes(span)
+        for span in spans
+        if _attributes(span)["langfuse.observation.type"] == "generation"
+    )
+
+    no_content_spans = _traced_run(
+        monkeypatch,
+        OfflineProvider(),
+        case_data_source="live",
+        langfuse_capture_live_tool_data=False,
+        langfuse_capture_content="full",
+    )
+    no_content_tools = [
+        span for span in no_content_spans if _attributes(span)["langfuse.observation.type"] == "tool"
+    ]
+    assert no_content_tools
+    assert all(
+        "langfuse.observation.input" not in _attributes(span)
+        and "langfuse.observation.output" not in _attributes(span)
+        for span in no_content_tools
+    )
+
+    fixture_spans = _traced_run(
+        monkeypatch,
+        OfflineProvider(),
+        case_data_source="fixtures",
+        langfuse_capture_live_tool_data=True,
+        langfuse_capture_content="full",
+    )
+    fixture_tools = [span for span in fixture_spans if _attributes(span)["langfuse.observation.type"] == "tool"]
+    assert fixture_tools
+    assert all(
+        "langfuse.observation.input" not in _attributes(span)
+        and "langfuse.observation.output" not in _attributes(span)
+        for span in fixture_tools
+    )
 
 
 def test_a_crashing_investigation_still_sends_its_trace_marked_as_error(monkeypatch: pytest.MonkeyPatch) -> None:

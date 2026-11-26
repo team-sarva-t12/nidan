@@ -282,6 +282,8 @@ class TraceRecorder:
             # Langfuse reports cost in USD; the project's own metric stays in INR (metadata above).
             usd = cost_inr / settings.usd_to_inr
             attributes.append(_attribute("langfuse.observation.cost_details", json.dumps({"total": usd})))
+        elif cost_inr == 0:
+            attributes.append(_attribute("langfuse.observation.cost_details", json.dumps({"total": 0.0})))
         if call.get("error"):
             attributes.append(_attribute("langfuse.observation.level", "ERROR"))
             attributes.append(_attribute("langfuse.observation.status_message", str(call["error"])))
@@ -308,6 +310,10 @@ class TraceRecorder:
             # Expected tool failures (wrong namespace, budget) are warnings: the agent is meant to react.
             attributes.append(_attribute("langfuse.observation.level", "WARNING"))
             attributes.append(_attribute("langfuse.observation.status_message", str(record["error"])))
+        if "input" in record:
+            attributes.append(_attribute("langfuse.observation.input", _captured(record["input"])))
+        if "output" in record:
+            attributes.append(_attribute("langfuse.observation.output", _captured(record["output"])))
         return self._span(_span_id(), parent, str(record.get("tool")), started, ended, False, attributes)
 
     def _span(
@@ -396,7 +402,12 @@ def build_investigation_graph(
         tools = build_live_tools(case, knowledge_store=selected_knowledge)
     else:
         tools = build_fixture_tools(case, knowledge_store=selected_knowledge)
-    registry = ToolRegistry(tools)
+    capture_live_tool_content = (
+        case.get("data_source") == "live"
+        and tracing
+        and settings.langfuse_capture_live_tool_data
+    )
+    registry = ToolRegistry(tools, capture_tool_content=capture_live_tool_content)
     reasoning = ReasoningNodes(selected_provider, registry)
     builder = StateGraph(InvestigationState)
     requested_trace = str(case.get("trace_id") or "")

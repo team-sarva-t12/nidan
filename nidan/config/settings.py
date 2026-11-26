@@ -133,11 +133,10 @@ class Settings(BaseSettings):
     langfuse_endpoint: str = ""
     langfuse_public_key: SecretStr = Field(default=SecretStr(""), exclude=True)
     langfuse_secret_key: SecretStr = Field(default=SecretStr(""), exclude=True)
-    # What a Langfuse trace may contain besides metadata (timings, tokens, cost, models, outcomes):
-    # 'none' sends no prompt or reply text (baseline: never log a full prompt body); 'truncated' sends
-    # the first langfuse_content_chars of each; 'full' sends everything and is a deliberate exception.
+    # Prompt/reply content is off by default; live tool input/output has its own opt-in.
     langfuse_capture_content: Literal["none", "truncated", "full"] = "none"
     langfuse_content_chars: int = Field(default=2000, ge=100)
+    langfuse_capture_live_tool_data: bool = False
     langfuse_timeout_s: float = Field(default=10.0, gt=0, allow_inf_nan=False)
     langfuse_environment: str = "development"
     grafana_admin_password: SecretStr = Field(default=SecretStr(""), exclude=True)

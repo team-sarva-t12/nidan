@@ -90,9 +90,13 @@ investigation is sent to Langfuse as one trace: the case at the root, one span p
 its LLM calls (model, tokens, cost in USD) and tool calls. Each evaluation run is one Langfuse session named after
 `--name`, tagged with the run name, data source and provider, and carrying the arm's settings as metadata.
 
-By default no prompt or reply text is sent (`NIDAN_LANGFUSE_CAPTURE_CONTENT=none`); set `truncated` or `full` to
-include it. Traces are sent once per case over OpenTelemetry (OTLP/HTTP), and an export failure is logged but never
-changes a result. Tests never send traces.
+By default no prompt, reply, or tool input/output content is sent. `NIDAN_LANGFUSE_CAPTURE_CONTENT=truncated` or `full`
+controls LLM prompt/reply capture. Separately, `NIDAN_LANGFUSE_CAPTURE_LIVE_TOOL_DATA=true` opts live investigations
+into exporting serialized tool arguments and returned observations on their respective tool spans; fixture and
+benchmark tool payloads are never captured. Live tool input/output is truncated to `NIDAN_LANGFUSE_CONTENT_CHARS`
+unless the content mode is `full`. Live telemetry can contain sensitive data, so enable this only when the Langfuse
+project's access and retention controls are appropriate. Traces are sent once per case over OpenTelemetry (OTLP/HTTP),
+and an export failure is logged but never changes a result. Tests never send traces.
 
 ## Benchmark data (RCAEval)
 
