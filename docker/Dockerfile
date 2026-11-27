@@ -1,6 +1,6 @@
 # Nidan web application image (local docker compose and Azure App Service).
 # Data is never baked in: /app/data is a volume locally and the Azure Files share on App Service.
-FROM python:3.11.18-slim-bookworm
+FROM python:3.15.2-slim-bookworm
 
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
