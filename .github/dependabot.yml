@@ -1,0 +1,19 @@
+# Update proposals arrive as pull requests and go through normal review.
+# Python packages are deliberately not included: new or upgraded packages need team agreement
+# (non-negotiable 11), so requirements*.txt are changed by hand.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: "ci"
+  - package-ecosystem: docker
+    directory: /docker
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 2
+    commit-message:
+      prefix: "docker"

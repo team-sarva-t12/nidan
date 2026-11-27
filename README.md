@@ -110,8 +110,11 @@ and an export failure is logged but never changes a result. Tests never send tra
 
 The RCAEval telemetry (about 1.8 GB) is **not stored in git**: several files exceed GitHub's 100 MB limit.
 
-1. Download the RE1, RE2 and RE3 datasets from the RCAEval benchmark project (github.com/phamquiluan/RCAEval).
-2. Place them under `data/rcaeval/`, keeping the original file names. For example:
+1. Fetch exactly the 87 frozen cases from the RCAEval record on Zenodo (14590730, CC-BY-4.0):
+   `python scripts/seed_rcaeval.py --out data/rcaeval`. It reads only the needed files out of the archives (range
+   requests, a few hundred MB rather than 4.8 GB) and checks each against the frozen manifest's SHA-256.
+   Or download the RE1, RE2 and RE3 datasets from the RCAEval benchmark project (github.com/phamquiluan/RCAEval).
+2. Files live under `data/rcaeval/`, keeping the original file names. For example:
    `data/rcaeval/RE1-OB/adservice_cpu/1/data.csv` and `data/rcaeval/RE2-OB/checkoutservice_cpu/1/{metrics,logs,traces}.csv`.
 3. Run the frozen 30-case evaluation matrix. The manifest checks every file's SHA-256 before anything runs:
 
@@ -306,7 +309,90 @@ Everything else is done from the page:
 API endpoints: `/health`, `/cases`, `POST /investigate`, `POST /investigate/live` (`run_id` or `namespace`, plus
 `provider`), `GET /replays`, `/ingest/incidents`, `POST /ingest/catalog`, `/ingest/preview/{incident}`,
 `/ingest/replays` (`GET`; `POST` to start), `POST /ingest/replays/{run_id}/stop|resume|verify`, `POST /alert` and
-`/metrics`. `docker/docker-compose.yml` runs the API with Prometheus and Grafana.
+`/metrics`. `docker/docker-compose.yml` runs the API with Prometheus and Grafana. On Azure (`NIDAN_AUTH_MODE=appservice`)
+every endpoint except `/health` and `/alert` needs a signed-in user; see "Deploying to Azure".
+
+## Deploying to Azure
+
+Nidan runs as one container on Azure App Service (Linux B2, Central India) behind App Service Authentication
+(Microsoft Entra ID). `/app/data` is an Azure Files share holding the RCAEval cases and all application state.
+Secrets come from Key Vault; the image comes from Azure Container Registry; GitHub Actions signs in to Azure with
+OIDC, so GitHub stores no secrets. Everything is operated from the GitHub Actions tab and the Azure portal.
+
+| Workflow | When | What |
+|---|---|---|
+| `ci.yml` | Every pull request to `main`; called by `deploy.yml` | Ruff, tests, image build + `/health` check, secret scan (gitleaks) |
+| `deploy.yml` | Every merge to `main`; by hand with `image_tag` to roll back | CI, build and push `nidan:<commit>`, **approval** (`production`), switch image, verify `/health`, automatic rollback |
+| `seed-data.yml` | By hand | Fetch the 87 RCAEval cases from Zenodo, verify every SHA-256, upload to the share (**approval**) |
+| `infra.yml` | Pull requests touching `infra/`; by hand | Compile and lint Bicep; what-if preview; apply after **approval** (`infrastructure`) |
+
+### Roles on the hosted app
+
+Users must be assigned to the `nidan-web` enterprise application. `Nidan.Viewer` (or any assigned user) can open
+the page, run offline investigations, use live investigations with the Offline model, scan for incidents and
+browse. `Nidan.Operator` can also run paid model investigations, use every Ingestion action, see the answer key and
+confirm or delete incident memory. State-changing requests must come from the page (header `X-Nidan-Request`).
+`POST /alert` is disabled unless `enableAlertWebhook` is turned on with the `alert-webhook-token` secret.
+
+### One-time setup
+
+1. **Azure subscription** (pay-as-you-go): you need Owner on it and permission to create app registrations.
+   Register the providers `Microsoft.Web`, `Microsoft.Storage`, `Microsoft.ContainerRegistry`, `Microsoft.KeyVault`,
+   `Microsoft.OperationalInsights`, `Microsoft.Insights`, `Microsoft.Consumption`. Create resource group
+   `rg-nidan-prod` in Central India.
+2. **CI identities** (Entra ID > App registrations > New registration, no redirect URI):
+   - `gh-nidan-deploy`, federated credentials (Certificates & secrets > Federated credentials > GitHub Actions) for
+     organisation `team-sarva-t12`, repository `nidan`: entity *Branch* `main`, and entity *Environment* `production`.
+   - `gh-nidan-infra`, federated credentials: *Environment* `infrastructure-preview` and *Environment* `infrastructure`.
+   - On `rg-nidan-prod` (Access control > Add role assignment) give `gh-nidan-infra` **Contributor** and **Role Based
+     Access Control Administrator** with the condition "allow only these roles to be assigned": AcrPull, AcrPush,
+     Key Vault Secrets User, Key Vault Secrets Officer, Website Contributor, Storage File Data Privileged
+     Contributor, Reader. `gh-nidan-deploy` gets its roles from the Bicep, not by hand.
+3. **GitHub** (repository Settings):
+   - Environments: `production` and `infrastructure` with you as required reviewer and deployment branch `main`;
+     `infrastructure-preview` with deployment branch `main` and no reviewer.
+   - Actions variables (Secrets and variables > Actions > Variables, repository level; identifiers, not secrets):
+     `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`, `RESOURCE_GROUP=rg-nidan-prod`, `AZURE_CLIENT_ID` (gh-nidan-deploy's
+     client ID), `AZURE_INFRA_CLIENT_ID` (gh-nidan-infra's client ID), `DEPLOY_PRINCIPAL_ID` (object ID of
+     gh-nidan-deploy's *enterprise application*), `OWNER_PRINCIPAL_ID` (your user object ID), `BUDGET_EMAIL`,
+     `NIDAN_WEB_CLIENT_ID` (empty for now). After step 4 also `APP_URL`, `WEBAPP_NAME`, `ACR_NAME`, `STORAGE_ACCOUNT`.
+   - Branch protection on `main`: pull request with 1 approval, stale approvals dismissed, required checks
+     `lint-test`, `docker-build` and `secret-scan`, branch up to date, no force pushes.
+4. **Infrastructure**: set `budgetStartDate` in `infra/main.parameters.json` to the first day of the current or
+   next month, then Actions > Infrastructure > Run workflow. Read the what-if preview, approve `apply`. Copy the
+   outputs into the repository variables listed in step 3. Billing starts here.
+5. **Secrets** (Key Vault `kv-nidan-prod-…` > Secrets > Generate/Import; values from your local `.env`, without
+   any trailing `# …` comment): `anthropic-api-key`, `langfuse-endpoint`, `langfuse-public-key`,
+   `langfuse-secret-key`, `otlp-endpoint`, `otlp-headers`, `prom-remote-write-url`, `prom-remote-write-username`,
+   `prom-remote-write-token`, `prom-read-token`, `splunk-hec-url`, `splunk-hec-token` (a freshly rotated token),
+   `mcp-endpoints`, `mcp-headers`. Every one must exist before the first deployment.
+6. **Sign-in**: create app registration `nidan-web` (single tenant) with redirect URI
+   `<APP_URL>/.auth/login/aad/callback` (Web) and ID tokens enabled. Add app roles `Nidan.Viewer` and
+   `Nidan.Operator` (allowed member type: users). Create a client secret and store it in Key Vault as
+   `nidan-web-client-secret`. In Enterprise applications > `nidan-web` > Properties set *Assignment required* to Yes,
+   then assign users and roles. Put its client ID in `NIDAN_WEB_CLIENT_ID` and run Infrastructure again: this turns
+   on App Service Authentication. Until it is on, Nidan answers every request except `/health` with "sign in
+   required" (it trusts the sign-in header only when App Service sets `WEBSITE_AUTH_ENABLED`).
+7. **Data**: Actions > Seed RCAEval data > `upload` (about 10 minutes). With Azure Storage Explorer, copy from your
+   machine into the share's `live/` folder: `catalog.json`, `incidents.json` and `splunk_hec_cert.pem` (the catalog
+   is deterministic, so incident numbers match yours). Optionally copy `data/memory/` to `memory/`.
+8. **First deployment**: merge to `main` (or Actions > Deploy > Run workflow) and approve `production`. `/health`
+   then reports the commit, `rcaeval_cases: 87` and `catalog_ready: true`.
+
+If Splunk Cloud restricts source IPs, add the Web App's outbound addresses (Infrastructure output
+`appOutboundIps`) to its allow list.
+
+### Day to day
+
+- **Deploy**: merge a reviewed pull request, then approve the waiting deployment. The container restarts: check the
+  Ingestion tab first, because playing replays stop (resume them afterwards) and running investigations are lost.
+- **Roll back**: Actions > Deploy > Run workflow with `image_tag` = the earlier commit's full SHA (the last 10 images
+  are kept). A deployment whose new version never becomes healthy is rolled back automatically.
+- **Rotate a secret**: new version in Key Vault, then restart the Web App.
+- **Restarts** (deployments, platform maintenance) stop playing replays where they are: resume them from the
+  Ingestion tab within about 2 hours (Prometheus accepts samples up to about 2 hours old).
+- **Cost**: about ₹3,000–3,200 per month for Azure (B2 plan, registry, storage, logs); budget alerts at 50/80/100%
+  of ₹3,500. Model runs are billed by Anthropic as before. Delete the resource group when the project ends.
 
 ## Repository layout
 
@@ -324,8 +410,10 @@ nidan/
   ingest/              replay RCAEval incidents live into Prometheus, Tempo and Splunk
   api/                 FastAPI + SSE, alerts, static trace viewer
 tests/                 pytest suite (no keys, no network)
-scripts/               check_gate.py, run_ablations.sh
+scripts/               check_gate.py, run_ablations.sh, seed_rcaeval.py (RCAEval from Zenodo, hash-checked)
 docker/                Dockerfile, docker-compose.yml, prometheus.yml
+infra/                 Azure infrastructure (Bicep) and its parameters
+.github/workflows/     ci.yml, deploy.yml, seed-data.yml, infra.yml, eval-gate.yml
 data/baseline.json     committed CI reference
 data/runs/             committed run records (the evidence behind reported numbers)
 ```

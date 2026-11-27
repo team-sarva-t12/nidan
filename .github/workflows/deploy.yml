@@ -1,0 +1,175 @@
+name: Deploy
+# Every merge to main: CI -> build and push nidan:<commit> to ACR -> wait for approval in the "production"
+# environment -> switch the Web App to the new image -> confirm /health reports the new commit -> on failure,
+# switch back to the previous image. Run it by hand with image_tag to redeploy (roll back to) an earlier commit's
+# image without building. A deployment restarts the container: playing replays stop (resume them from the
+# Ingestion tab) and running investigations are lost. Until App Service sign-in is on, the app itself refuses
+# every request except /health (see _principal in nidan/api/main.py), so deploying early exposes nothing.
+#
+# Azure sign-in is OIDC (no stored secrets). Repository variables (Settings > Secrets and variables > Actions >
+# Variables): AZURE_CLIENT_ID (gh-nidan-deploy), AZURE_TENANT_ID, AZURE_SUBSCRIPTION_ID, RESOURCE_GROUP,
+# ACR_NAME, WEBAPP_NAME, APP_URL. See README "Deploying to Azure".
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      image_tag:
+        description: "Redeploy an existing image: the full 40-character commit SHA. Empty: build this commit."
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+jobs:
+  ci:
+    if: ${{ inputs.image_tag == '' }}
+    uses: ./.github/workflows/ci.yml
+    permissions:
+      contents: read
+
+  build-push:
+    needs: ci
+    if: ${{ inputs.image_tag == '' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Sign in to Azure (OIDC, main branch)
+        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - name: Sign in to the registry
+        run: az acr login --name "$ACR_NAME"
+        env:
+          ACR_NAME: ${{ vars.ACR_NAME }}
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Build and push nidan:<commit>
+        id: build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: docker/Dockerfile
+          push: true
+          provenance: false # a plain image manifest: App Service does not need attestation indexes
+          sbom: false
+          tags: ${{ vars.ACR_NAME }}.azurecr.io/nidan:${{ github.sha }}
+          build-args: BUILD_SHA=${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: Record the image
+        id: tag
+        run: |
+          echo "tag=$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+          echo "Pushed \`$ACR_NAME.azurecr.io/nidan:$GITHUB_SHA\` (digest \`$DIGEST\`)" >> "$GITHUB_STEP_SUMMARY"
+        env:
+          ACR_NAME: ${{ vars.ACR_NAME }}
+          DIGEST: ${{ steps.build.outputs.digest }}
+
+  deploy:
+    needs: build-push
+    # Runs after a successful build, or on its own when an existing image_tag is redeployed.
+    if: ${{ always() && (needs.build-push.result == 'success' || (inputs.image_tag != '' && needs.build-push.result == 'skipped')) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment:
+      name: production
+      url: ${{ vars.APP_URL }}
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      RG: ${{ vars.RESOURCE_GROUP }}
+      APP: ${{ vars.WEBAPP_NAME }}
+      ACR_NAME: ${{ vars.ACR_NAME }}
+      APP_URL: ${{ vars.APP_URL }}
+      REQUESTED_TAG: ${{ inputs.image_tag }}
+      BUILT_TAG: ${{ needs.build-push.outputs.tag }}
+    steps:
+      - name: Sign in to Azure (OIDC, production environment)
+        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Choose the image
+        id: image
+        run: |
+          tag="${REQUESTED_TAG:-$BUILT_TAG}"
+          if ! [[ "$tag" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::image_tag must be a full 40-character commit SHA"; exit 1
+          fi
+          digest=$(az acr repository show --name "$ACR_NAME" --image "nidan:$tag" --query digest -o tsv) || {
+            echo "::error::nidan:$tag is not in $ACR_NAME (only the last 10 images are kept)"; exit 1; }
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "image=$ACR_NAME.azurecr.io/nidan:$tag" >> "$GITHUB_OUTPUT"
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+
+      - name: Remember the running image
+        id: previous
+        run: echo "fx=$(az webapp config show -g "$RG" -n "$APP" --query linuxFxVersion -o tsv)" >> "$GITHUB_OUTPUT"
+
+      - name: Switch to the new image
+        id: switch
+        run: az webapp config set -g "$RG" -n "$APP" --linux-fx-version "DOCKER|${{ steps.image.outputs.image }}" --output none
+
+      - name: Wait for the new version
+        id: verify
+        run: |
+          for attempt in $(seq 1 36); do
+            sha=$(curl -fsS --max-time 10 "$APP_URL/health" | python3 -c 'import json, sys; print(json.load(sys.stdin).get("build_sha", ""))' 2>/dev/null || true)
+            if [ "$sha" = "${{ steps.image.outputs.tag }}" ]; then
+              echo "Live: $sha"; exit 0
+            fi
+            echo "Waiting ($attempt/36): /health reports '${sha:-no answer}'"
+            sleep 10
+          done
+          echo "::error::The new version did not become healthy within 6 minutes"
+          exit 1
+
+      - name: Roll back to the previous image
+        if: ${{ failure() && steps.switch.outcome == 'success' && steps.previous.outputs.fx != '' }}
+        env:
+          PREVIOUS: ${{ steps.previous.outputs.fx }}
+        run: |
+          echo "::warning::Rolling back to $PREVIOUS"
+          az webapp config set -g "$RG" -n "$APP" --linux-fx-version "$PREVIOUS" --output none
+          for attempt in $(seq 1 36); do
+            if curl -fsS --max-time 10 "$APP_URL/health" > /dev/null; then echo "Previous image is healthy again"; exit 0; fi
+            sleep 10
+          done
+          echo "::error::The previous image did not become healthy either: check the Web App's log stream"
+
+      - name: Summary
+        if: ${{ always() }}
+        env:
+          PREVIOUS: ${{ steps.previous.outputs.fx }}
+          OUTCOME: ${{ steps.verify.outcome }}
+        run: |
+          {
+            echo "### Deployment"
+            echo "| | |"
+            echo "|---|---|"
+            echo "| App | $APP_URL |"
+            echo "| Commit | \`${{ steps.image.outputs.tag }}\` |"
+            echo "| Image | \`${{ steps.image.outputs.image }}\` |"
+            echo "| Digest | \`${{ steps.image.outputs.digest }}\` |"
+            echo "| Previous | \`${PREVIOUS:-none}\` |"
+            echo "| Health check | ${OUTCOME:-not reached} |"
+          } >> "$GITHUB_STEP_SUMMARY"

@@ -1,0 +1,41 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentParameters.json#",
+  "contentVersion": "1.0.0.0",
+  "parameters": {
+    "env": {
+      "value": "prod"
+    },
+    "budgetAmount": {
+      "value": 3500
+    },
+    "budgetStartDate": {
+      "value": "2026-11-01"
+    },
+    "logDailyCapGb": {
+      "value": "0.2"
+    },
+    "shareQuotaGb": {
+      "value": 10
+    },
+    "enableAlertWebhook": {
+      "value": false
+    },
+    "nidanSettings": {
+      "value": {
+        "NIDAN_LLM_PROVIDER": "anthropic",
+        "NIDAN_LLM_MODEL": "claude-sonnet-5-5",
+        "NIDAN_LLM_MODEL_VERSION": "claude-sonnet-5-5",
+        "NIDAN_LLM_EFFORT": "medium",
+        "NIDAN_LLM_JSON_MODE": "true",
+        "NIDAN_PROMPT_COMPACT": "true",
+        "NIDAN_PROMPT_MAX_LIST_ITEMS": "20",
+        "NIDAN_TOKEN_PRICING": "{\"claude-sonnet-5-5\": [2.0, 10.0]}",
+        "NIDAN_USD_TO_INR": "88.0",
+        "NIDAN_JUDGE_SAMPLE_RATE": "0.0",
+        "NIDAN_LANGFUSE_CAPTURE_LIVE_TOOL_DATA": "true",
+        "NIDAN_MCP_REVIEWED_TOOLS": "{\"splunk\": [\"splunk_run_query\"]}",
+        "NIDAN_SPLUNK_INDEX": "main"
+      }
+    }
+  }
+}

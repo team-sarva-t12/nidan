@@ -1,0 +1,12 @@
+# Reviewed false positives for the secret scan (CI job secret-scan). One fingerprint per line:
+# <commit>:<file>:<rule>:<line>. Add an entry only after checking the match is not a credential.
+# For new lines, prefer an inline "gitleaks:allow" comment with the reason, which survives squash merges.
+
+# scoring.py: a metric name (the p95 latency key) compared in a loop.
+3cbeea64fbbd154b5cc4a20a706293418bb9c316:nidan/eval/scoring.py:generic-api-key:208
+
+# main.bicep: Microsoft's public built-in role IDs for the two Key Vault secrets roles.
+2968b2b1a894fb87c72bba0ffde9560be1e628a8:infra/main.bicep:generic-api-key:68
+2968b2b1a894fb87c72bba0ffde9560be1e628a8:infra/main.bicep:generic-api-key:69
+# .gitleaksignore itself: an earlier comment that quoted the scoring.py line above.
+2968b2b1a894fb87c72bba0ffde9560be1e628a8:.gitleaksignore:generic-api-key:4

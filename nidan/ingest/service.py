@@ -79,10 +79,18 @@ class ReplayManager:
 
     def incidents(self) -> dict[str, object]:
         """The agent-safe incident list (no folder, root service, fault or injection time)."""
-        path = self._live_dir / INCIDENTS_FILE.name
-        ready = path.is_file() and (self._live_dir / CATALOG_FILE.name).is_file()
-        rows = json.loads(path.read_text(encoding="utf-8")) if ready else []
+        ready = self.catalog_ready()
+        rows = json.loads((self._live_dir / INCIDENTS_FILE.name).read_text(encoding="utf-8")) if ready else []
         return {"catalog_ready": ready, "incidents": rows}
+
+    def catalog_ready(self) -> bool:
+        """Whether the catalog has been prepared (both its private and its agent-safe file exist)."""
+        return (self._live_dir / INCIDENTS_FILE.name).is_file() and (self._live_dir / CATALOG_FILE.name).is_file()
+
+    def playing(self) -> int:
+        """Replays preparing, running or stopping right now (a restart would cut them off)."""
+        with self._lock:
+            return sum(job.state in ACTIVE for job in self._jobs.values())
 
     def build_catalog(self) -> dict[str, object]:
         """Number the RCAEval incidents INC-001.. in original order and fix each service's Splunk id."""

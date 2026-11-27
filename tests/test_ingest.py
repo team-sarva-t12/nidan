@@ -7,6 +7,7 @@ Every test builds a tiny RCAEval-shaped tree in a temporary folder and talks to 
 
 from __future__ import annotations
 
+import base64
 import gzip
 import json
 import ssl
@@ -557,5 +558,142 @@ def test_ui_ingestion_and_investigation_endpoints(rcaeval: Path, tmp_path: Path,
         assert client.post("/investigate", json={"case_id": "fixture-01", "provider": "offline"}).status_code == 202
         assert started[-1]["provider_choice"] == "offline"
     with pytest.raises(HTTPException) as error:
-        main._local_only(SimpleNamespace(client=SimpleNamespace(host="10.0.0.5")))
+        main._operator_only(SimpleNamespace(client=SimpleNamespace(host="10.0.0.5")))
     assert error.value.status_code == 403
+
+
+def _signed_in(*roles: str, page: bool = True) -> dict[str, str]:
+    """Headers App Service Authentication would pass for a user holding these app roles (plus the page's own)."""
+    claims = [{"typ": "name", "val": "tester"}, *({"typ": "roles", "val": role} for role in roles)]
+    principal = base64.b64encode(json.dumps({"auth_typ": "aad", "claims": claims}).encode()).decode()
+    return {"x-ms-client-principal": principal, "x-ms-client-principal-id": "oid-1",
+            **({"x-nidan-request": "1"} if page else {})}
+
+
+def test_hosted_access_control(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """auth_mode=appservice: sign-in required except /health and /alert; operator actions and paid runs need the
+    operator role (the local-address exception no longer applies); state changes need the page's header."""
+    from fastapi.testclient import TestClient
+
+    from nidan.api import main
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("WEBSITE_AUTH_ENABLED", "True")  # what App Service sets when its sign-in is on
+    monkeypatch.setattr(main, "settings", Settings(_env_file=None, auth_mode="appservice", llm_provider="anthropic",
+                                                   build_sha="abc1234"))
+    started = []
+    monkeypatch.setattr(main.Investigations, "start", lambda self, case: started.append(case) or {"ok": "yes"})
+    viewer, operator = _signed_in("Nidan.Viewer"), _signed_in("Nidan.Operator")
+    offline = {"case_id": "fixture-01", "provider": "offline"}
+    with TestClient(main.create_app()) as client:
+        health = client.get("/health").json()  # public, for platform health checks and the deploy pipeline
+        assert health["build_sha"] == "abc1234" and health["rcaeval_cases"] == 0 and not health["catalog_ready"]
+        assert health["busy"] == {"replays_playing": 0, "investigations_running": 0}
+
+        assert client.get("/cases").status_code == 401, "not signed in"
+        assert client.get("/cases", headers={"x-ms-client-principal": "not base64 json"}).status_code == 401
+        assert client.get("/cases", headers=viewer).status_code == 200
+        refused = client.post("/investigate", json=offline, headers=_signed_in("Nidan.Operator", page=False))
+        assert refused.status_code == 403 and "Nidan page" in refused.json()["detail"], "no X-Nidan-Request"
+
+        assert client.post("/investigate", json=offline, headers=viewer).status_code == 202, "free runs are open"
+        paid = client.post("/investigate", json={"case_id": "fixture-01"}, headers=viewer)
+        assert paid.status_code == 403 and "Nidan.Operator" in paid.json()["detail"]
+        assert client.post("/investigate/live", json={"namespace": "online-boutique"}, headers=viewer).status_code \
+            == 403
+        assert client.post("/investigate", json={"case_id": "fixture-01"}, headers=operator).status_code == 202
+        assert [case["provider_choice"] for case in started] == ["offline", "configured"]
+
+        # The test client's address counts as local, which must not matter on App Service.
+        assert client.get("/ingest/answers", headers=viewer).status_code == 403
+        assert client.post("/ingest/catalog", headers=viewer).status_code == 403
+        assert client.delete("/memory/mem-0123456789ab", headers=viewer).status_code == 403
+        assert client.delete("/memory/mem-0123456789ab", headers=operator).status_code == 404, "allowed, unknown id"
+
+        assert client.post("/alert", json={}).status_code == 404, "no alert token: webhooks disabled when hosted"
+
+        # Deployed before App Service sign-in was switched on: a client could forge the header, so it is ignored.
+        monkeypatch.delenv("WEBSITE_AUTH_ENABLED")
+        assert client.get("/cases", headers=operator).status_code == 401
+        assert client.get("/health").status_code == 200
+
+    monkeypatch.setattr(main, "settings", Settings(_env_file=None, auth_mode="appservice", alert_token="s3cret"))
+    with TestClient(main.create_app()) as client:
+        assert client.post("/alert", json={}).status_code == 401
+        assert client.post("/alert", json={}, headers={"x-nidan-alert-token": "wrong"}).status_code == 401
+        accepted = client.post("/alert", json={}, headers={"x-nidan-alert-token": "s3cret"})
+        assert accepted.status_code == 422, "past the token check, the empty payload itself is rejected"
+
+
+def test_operator_roles_from_principal(monkeypatch: pytest.MonkeyPatch) -> None:
+    from nidan.api import main
+
+    monkeypatch.setenv("WEBSITE_AUTH_ENABLED", "True")
+    assert main._principal({}) is None
+    assert main._principal({"x-ms-client-principal": base64.b64encode(b"[1, 2]").decode()}) is None
+    principal = main._principal(_signed_in("Nidan.Operator", "Other"))
+    assert principal is not None and main._roles(principal) == {"Nidan.Operator", "Other"}
+    custom = {"role_typ": "http://example/role", "claims": [{"typ": "http://example/role", "val": "Nidan.Operator"},
+                                                            {"typ": "groups", "val": "Nidan.Operator.Group"}]}
+    assert main._roles(custom) == {"Nidan.Operator"}
+
+
+def _seeder():
+    import importlib.util
+
+    script = Path(__file__).parents[1] / "scripts" / "seed_rcaeval.py"
+    spec = importlib.util.spec_from_file_location("seed_rcaeval", script)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_seed_rcaeval_fetches_only_manifest_files_and_verifies_them(tmp_path: Path,
+                                                                     monkeypatch: pytest.MonkeyPatch) -> None:
+    """The Zenodo seeder reads the archive directory and the listed members with range requests (served here
+    from an in-memory zip, no network), checks CRC-32 and SHA-256, skips files already correct, and refuses a
+    file whose hash differs from the frozen manifest."""
+    import hashlib
+    import io
+    import zipfile
+
+    seeder = _seeder()
+    monkeypatch.setattr(seeder, "_MIN_INTERVAL_S", 0.0)
+    metrics, inject = b"time,svc_cpu\n" + b"1,0.5\n" * 5000, b"1700000000"
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        archive.writestr("TEST-OB/svc_cpu/1/data.csv", metrics, compress_type=zipfile.ZIP_DEFLATED)
+        archive.writestr("TEST-OB/svc_cpu/1/inject_time.txt", inject, compress_type=zipfile.ZIP_STORED)
+        archive.writestr("TEST-OB/svc_cpu/1/extra_not_in_manifest.csv", b"x" * 100)
+    blob = buffer.getvalue()
+    requests = []
+
+    def serve(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/api/records/14590730/files/TEST-OB.zip/content"
+        first, last = (int(part) for part in request.headers["range"].removeprefix("bytes=").split("-"))
+        requests.append((first, last))
+        return httpx.Response(206, content=blob[first:last + 1],
+                              headers={"content-range": f"bytes {first}-{min(last, len(blob) - 1)}/{len(blob)}"})
+
+    files = [{"name": "data.csv", "bytes": len(metrics), "sha256": hashlib.sha256(metrics).hexdigest()},
+             {"name": "inject_time.txt", "bytes": len(inject), "sha256": hashlib.sha256(inject).hexdigest()}]
+    manifest = tmp_path / "manifest.json"
+    manifest.write_text(json.dumps({"cases": [{"directory": "TEST-OB/svc_cpu/1", "files": files}]}))
+    zenodo = seeder.Zenodo(httpx.Client(transport=httpx.MockTransport(serve)))
+    out = tmp_path / "rcaeval"
+
+    counts = seeder.seed(manifest, out, zenodo)
+    assert counts["fetched"] == 2 and counts["already_present"] == 0 and counts["cases"] == 1
+    assert (out / "TEST-OB/svc_cpu/1/data.csv").read_bytes() == metrics
+    assert (out / "TEST-OB/svc_cpu/1/inject_time.txt").read_bytes() == inject
+    assert not (out / "TEST-OB/svc_cpu/1/extra_not_in_manifest.csv").exists(), "only manifest files"
+    assert sum(last - first + 1 for first, last in requests) < len(blob) * 3, "no whole-archive downloads"
+
+    assert seeder.seed(manifest, out, zenodo)["already_present"] == 2, "correct files are not fetched again"
+
+    (out / "TEST-OB/svc_cpu/1/data.csv").unlink()
+    files[0]["sha256"] = "0" * 64
+    manifest.write_text(json.dumps({"cases": [{"directory": "TEST-OB/svc_cpu/1", "files": files}]}))
+    with pytest.raises(seeder.SeedError, match="SHA-256"):
+        seeder.seed(manifest, out, zenodo)
+    assert not (out / "TEST-OB/svc_cpu/1/data.csv").exists(), "a mismatching file is not left behind"

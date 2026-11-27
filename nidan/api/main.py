@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import base64
+import hmac
 import json
 import math
+import os
 import threading
 import time
 import uuid
@@ -19,9 +22,10 @@ from typing import Any, Literal
 import structlog
 from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi import Path as FastAPIPath
-from fastapi.responses import FileResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, Response
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sse_starlette.sse import EventSourceResponse
+from starlette.types import ASGIApp, Receive, Scope, Send
 
 from nidan.access.live_tools import LiveTool, LiveWindow, PrometheusHTTP
 from nidan.access.mcp import MCPClient
@@ -147,12 +151,131 @@ _RUN_ID = r"^INC-\d{3}-\d{8}T\d{4}$"
 _LOCAL_HOSTS = {"127.0.0.1", "::1", "localhost", "testclient"}
 
 
-def _local_only(request: Request) -> None:
-    """Ingestion writes to external tools, so it is accepted only from this computer (the server also listens
-    only on 127.0.0.1). Production would put a login in front instead. No client address at all means an
-    in-process or Unix-socket caller, which is local too; over TCP the server always reports one."""
+# Hosted on Azure App Service (settings.auth_mode == "appservice"): App Service Authentication signs users in
+# and passes the signed-in user to the app in X-MS-CLIENT-PRINCIPAL (Base64 JSON with a "claims" list). App
+# Service strips that header from what clients send, so the app can trust it in this mode, and only in it.
+_PRINCIPAL_HEADER = "x-ms-client-principal"
+_ROLE_CLAIM_TYPES = frozenset({"roles", "http://schemas.microsoft.com/ws/2008/06/identity/claims/role"})
+_PUBLIC_PATHS = frozenset({"/health", "/alert"})  # excluded from sign-in: platform health checks, alert webhooks
+_UNSAFE_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
+
+
+def _principal(headers: Mapping[str, str]) -> dict[str, Any] | None:
+    """The signed-in user App Service passed in, or None when absent or unreadable.
+
+    The header is trusted only while App Service Authentication is actually on (App Service then sets
+    WEBSITE_AUTH_ENABLED=True in the container and strips client copies of the header). If Nidan is deployed
+    before sign-in is configured, anyone could send the header themselves, so every request counts as signed out.
+    """
+    if os.environ.get("WEBSITE_AUTH_ENABLED", "").lower() != "true":
+        return None
+    raw = headers.get(_PRINCIPAL_HEADER)
+    if not raw:
+        return None
+    try:
+        principal = json.loads(base64.b64decode(raw))
+    except ValueError:  # bad Base64, bad UTF-8 and bad JSON are all ValueErrors
+        return None
+    if not isinstance(principal, dict) or not isinstance(principal.get("claims"), list):
+        return None
+    return principal
+
+
+def _roles(principal: Mapping[str, Any]) -> set[str]:
+    """App roles assigned to the user in Entra ID (claim type "roles", or the role type the principal names)."""
+    role_type = principal.get("role_typ")
+    types = _ROLE_CLAIM_TYPES | ({role_type} if isinstance(role_type, str) else set())
+    return {str(claim.get("val")) for claim in principal["claims"]
+            if isinstance(claim, dict) and claim.get("typ") in types}
+
+
+class _HostedAccess:
+    """Under App Service sign-in, refuse any request that did not come through it, and any state-changing request
+    without the page's X-Nidan-Request header (another website cannot set it without a CORS preflight, which this
+    app never allows), so a signed-in user's cookie cannot be used from elsewhere to start replays or paid runs.
+
+    Plain ASGI rather than @app.middleware("http"), which runs the endpoint in a second task and would interfere
+    with the investigation event streams. Locally (auth_mode "local") it lets everything through unchanged.
+    """
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http" or settings.auth_mode != "appservice" or scope["path"] in _PUBLIC_PATHS:
+            await self.app(scope, receive, send)
+            return
+        headers = {key.decode("latin-1").lower(): value.decode("latin-1") for key, value in scope["headers"]}
+        refusal = None
+        if _principal(headers) is None:
+            refusal = (401, "Sign in required: reload the page to sign in again")
+        elif scope["method"] in _UNSAFE_METHODS and headers.get("x-nidan-request") != "1":
+            refusal = (403, "Request refused: it did not come from the Nidan page")
+        if refusal is None:
+            await self.app(scope, receive, send)
+            return
+        _LOG.warning("access_refused", path=scope["path"], status=refusal[0],
+                     user=headers.get("x-ms-client-principal-id", ""))
+        await JSONResponse({"detail": refusal[1]}, status_code=refusal[0])(scope, receive, send)
+
+
+def _operator_only(request: Request) -> None:
+    """Actions that write to external tools, reveal the answer key or change incident memory.
+
+    Locally they are accepted only from this computer (the server also listens only on 127.0.0.1); no client
+    address at all means an in-process or Unix-socket caller, which is local too. On App Service they need a
+    signed-in user holding settings.operator_role, and the local-address exception does not apply.
+    """
+    if settings.auth_mode == "appservice":
+        principal = _principal(request.headers)
+        if principal is None:
+            raise HTTPException(401, "Sign in required: reload the page to sign in again")
+        if settings.operator_role not in _roles(principal):
+            _LOG.warning("access_refused", path=request.url.path, status=403,
+                         user=request.headers.get("x-ms-client-principal-id", ""))
+            raise HTTPException(403, f"This action needs the {settings.operator_role} role")
+        return
     if request.client is not None and request.client.host not in _LOCAL_HOSTS:
-        raise HTTPException(403, "Ingestion actions are allowed only from this computer")
+        raise HTTPException(403, "This action is allowed only from this computer")
+
+
+def _paid_run_allowed(request: Request, provider_choice: str) -> None:
+    """On App Service, a run with a paid model (the configured provider, unless that is offline) is an operator
+    action; the free offline reasoner stays open to every signed-in user. Locally nothing changes."""
+    if settings.auth_mode == "appservice" and provider_choice != "offline" and settings.llm_provider != "offline":
+        _operator_only(request)
+
+
+def _alert_allowed(request: Request) -> None:
+    """POST /alert carries no sign-in (alerting systems cannot sign in), so a configured alert_token is required
+    in X-Nidan-Alert-Token. Without one, /alert stays open locally as before and is disabled on App Service."""
+    token = settings.alert_token.get_secret_value()
+    if not token:
+        if settings.auth_mode == "appservice":
+            raise HTTPException(404, "Not Found")
+        return
+    given = request.headers.get("x-nidan-alert-token", "")
+    if not hmac.compare_digest(given.encode("utf-8"), token.encode("utf-8")):
+        _LOG.warning("access_refused", path=request.url.path, status=401, user="alert-webhook")
+        raise HTTPException(401, "Invalid or missing alert token")
+
+
+_CASE_COUNTS: dict[str, tuple[float, int]] = {}
+
+
+def _rcaeval_case_count(root: Path = Path("data/rcaeval")) -> int:
+    """How many RCAEval cases the server can replay (0 when the data is missing). Cached for ten minutes,
+    because /health is polled often and the data may sit on a network share."""
+    key, now = str(root.resolve()), time.monotonic()
+    cached = _CASE_COUNTS.get(key)
+    if cached is not None and now - cached[0] < 600:
+        return cached[1]
+    try:
+        count = len(rcaeval_inventory(root))
+    except FileNotFoundError:
+        count = 0
+    _CASE_COUNTS[key] = (now, count)
+    return count
 
 
 def _incident_for(window: Mapping[str, object]) -> str | None:
@@ -309,6 +432,11 @@ class Investigations:
             with self.lock:
                 job["done"] = True
 
+    def running(self) -> int:
+        """Investigations started and not yet finished."""
+        with self.lock:
+            return sum(not job["done"] for job in self.jobs.values())
+
     def _emit(self, job: dict[str, Any], event: str, data: Mapping[str, object]) -> None:
         with self.lock:
             job["events"].append(
@@ -330,6 +458,7 @@ def create_app() -> FastAPI:
             app.state.investigations.executor.shutdown(wait=True, cancel_futures=True)
 
     app = FastAPI(title="Nidan", lifespan=lifespan)
+    app.add_middleware(_HostedAccess)
 
     def cases() -> list[dict[str, object]]:
         if settings.data_source == "rcaeval":
@@ -388,9 +517,16 @@ def create_app() -> FastAPI:
         return FileResponse(Path(__file__).parent / "static" / "index.html")
 
     @app.get("/health")
-    def health() -> dict[str, object]:
+    def health(request: Request) -> dict[str, object]:
+        """Public (no sign-in) on App Service: no secrets, no incident details, no answers. build_sha and busy
+        let the deployment pipeline confirm the new version is live and avoid restarting over running work."""
         return {
             "status": "ok",
+            "build_sha": settings.build_sha,
+            "rcaeval_cases": _rcaeval_case_count(),
+            "catalog_ready": request.app.state.replays.catalog_ready(),
+            "busy": {"replays_playing": request.app.state.replays.playing(),
+                     "investigations_running": request.app.state.investigations.running()},
             "data_source": settings.data_source,
             "provider": settings.llm_provider,
             "prompt_version": settings.prompt_version,
@@ -412,6 +548,7 @@ def create_app() -> FastAPI:
 
     @app.post("/investigate", status_code=202)
     def start_investigation(body: InvestigationRequest, request: Request) -> dict[str, str]:
+        _paid_run_allowed(request, body.provider)
         return request.app.state.investigations.start({**select_case(body.case_id), "provider_choice": body.provider})
 
     @app.get("/replays")
@@ -421,6 +558,7 @@ def create_app() -> FastAPI:
 
     @app.post("/investigate/live", status_code=202)
     def start_live(request: Request, body: LiveInvestigationRequest | None = None) -> dict[str, str]:
+        _paid_run_allowed(request, body.provider if body else "configured")
         case = live_case(body.run_id if body else None, body.namespace if body else None,
                          body.minutes if body else None)
         case["provider_choice"] = body.provider if body else "configured"
@@ -466,7 +604,7 @@ def create_app() -> FastAPI:
     def memory_list() -> object:
         return memory.load()
 
-    @app.post("/memory", status_code=201, dependencies=[Depends(_local_only)])
+    @app.post("/memory", status_code=201, dependencies=[Depends(_operator_only)])
     def memory_confirm(body: MemoryRequest) -> object:
         path = Path("data/runs") / f"api-{body.investigation_id}.json"
         if not path.is_file():
@@ -478,7 +616,7 @@ def create_app() -> FastAPI:
                                       incident=_incident_for(record["live_window"]))
         return memory.add(entry)
 
-    @app.delete("/memory/{memory_id}", dependencies=[Depends(_local_only)])
+    @app.delete("/memory/{memory_id}", dependencies=[Depends(_operator_only)])
     def memory_delete(memory_id: str = FastAPIPath(pattern=r"^mem-[0-9a-f]{12}$")) -> object:
         if not memory.delete(memory_id):
             raise HTTPException(404, "No such memory entry")
@@ -490,12 +628,12 @@ def create_app() -> FastAPI:
     def ingest_incidents(request: Request) -> object:
         return request.app.state.replays.incidents()
 
-    @app.get("/ingest/answers", dependencies=[Depends(_local_only)])
+    @app.get("/ingest/answers", dependencies=[Depends(_operator_only)])
     def ingest_answers(request: Request) -> object:
         """The answer key (category, description) for the Ingestion tab's "Show answer key" switch only."""
         return _ingest_errors(request.app.state.replays.answer_key)
 
-    @app.post("/ingest/catalog", dependencies=[Depends(_local_only)])
+    @app.post("/ingest/catalog", dependencies=[Depends(_operator_only)])
     def ingest_catalog(request: Request) -> object:
         return _ingest_errors(request.app.state.replays.build_catalog)
 
@@ -507,19 +645,19 @@ def create_app() -> FastAPI:
     def ingest_replays(request: Request) -> object:
         return _ingest_errors(request.app.state.replays.replays)
 
-    @app.post("/ingest/replays", status_code=202, dependencies=[Depends(_local_only)])
+    @app.post("/ingest/replays", status_code=202, dependencies=[Depends(_operator_only)])
     def ingest_start(body: ReplayRequest, request: Request) -> object:
         return _ingest_errors(lambda: request.app.state.replays.start(body.incident, body.lead_seconds))
 
-    @app.post("/ingest/replays/{run_id}/stop", dependencies=[Depends(_local_only)])
+    @app.post("/ingest/replays/{run_id}/stop", dependencies=[Depends(_operator_only)])
     def ingest_stop(request: Request, run_id: str = FastAPIPath(pattern=_RUN_ID)) -> object:
         return _ingest_errors(lambda: request.app.state.replays.stop(run_id))
 
-    @app.post("/ingest/replays/{run_id}/resume", status_code=202, dependencies=[Depends(_local_only)])
+    @app.post("/ingest/replays/{run_id}/resume", status_code=202, dependencies=[Depends(_operator_only)])
     def ingest_resume(request: Request, run_id: str = FastAPIPath(pattern=_RUN_ID)) -> object:
         return _ingest_errors(lambda: request.app.state.replays.resume(run_id))
 
-    @app.post("/ingest/replays/{run_id}/verify", dependencies=[Depends(_local_only)])
+    @app.post("/ingest/replays/{run_id}/verify", dependencies=[Depends(_operator_only)])
     def ingest_verify(request: Request, run_id: str = FastAPIPath(pattern=_RUN_ID)) -> object:
         return _ingest_errors(lambda: request.app.state.replays.verify(run_id))
 
@@ -556,7 +694,7 @@ def create_app() -> FastAPI:
 
         return EventSourceResponse(events(), ping=15, headers={"Cache-Control": "no-cache"})
 
-    @app.post("/alert", status_code=202)
+    @app.post("/alert", status_code=202, dependencies=[Depends(_alert_allowed)])
     def alert(payload: dict[str, Any], request: Request) -> dict[str, object]:
         manager = request.app.state.investigations
         try:
