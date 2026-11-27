@@ -1,0 +1,118 @@
+name: Infrastructure
+# Pull requests that touch infra/: compile and lint the Bicep (no Azure access).
+# Run by hand on main: preview the changes with what-if (environment "infrastructure-preview", no approval),
+# then apply them after approval in the "infrastructure" environment.
+#
+# Repository variables: AZURE_INFRA_CLIENT_ID (gh-nidan-infra), AZURE_TENANT_ID, AZURE_SUBSCRIPTION_ID,
+# RESOURCE_GROUP, DEPLOY_PRINCIPAL_ID (gh-nidan-deploy's service principal object id), OWNER_PRINCIPAL_ID,
+# NIDAN_WEB_CLIENT_ID (empty until rollout phase 4), BUDGET_EMAIL. See README "Deploying to Azure".
+
+on:
+  pull_request:
+    branches: [main]
+    paths: ["infra/**", ".github/workflows/infra.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: infrastructure
+  cancel-in-progress: false
+
+env:
+  RG: ${{ vars.RESOURCE_GROUP }}
+  DEPLOY_PRINCIPAL_ID: ${{ vars.DEPLOY_PRINCIPAL_ID }}
+  OWNER_PRINCIPAL_ID: ${{ vars.OWNER_PRINCIPAL_ID }}
+  NIDAN_WEB_CLIENT_ID: ${{ vars.NIDAN_WEB_CLIENT_ID }}
+  BUDGET_EMAIL: ${{ vars.BUDGET_EMAIL }}
+
+jobs:
+  validate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Compile and lint the Bicep
+        run: |
+          az bicep install
+          az bicep build --file infra/main.bicep --stdout > /dev/null
+          az bicep lint --file infra/main.bicep
+
+  preview:
+    needs: validate
+    if: ${{ github.event_name == 'workflow_dispatch' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: infrastructure-preview
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Sign in to Azure (OIDC, gh-nidan-infra)
+        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ vars.AZURE_INFRA_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - name: Keep the running container image
+        run: bash .github/scripts/current-image.sh >> "$GITHUB_ENV"
+      - name: Preview (what-if)
+        run: |
+          az deployment group what-if --resource-group "$RG" --template-file infra/main.bicep \
+            --parameters infra/main.parameters.json \
+            --parameters deployPrincipalId="$DEPLOY_PRINCIPAL_ID" ownerPrincipalId="$OWNER_PRINCIPAL_ID" \
+                         authClientId="$NIDAN_WEB_CLIENT_ID" budgetContactEmails="[\"$BUDGET_EMAIL\"]" \
+                         containerImage="$CONTAINER_IMAGE" \
+            --result-format ResourceIdOnly | tee whatif.txt
+          {
+            echo "### What-if: changes the apply job would make"
+            echo '```'
+            cat whatif.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  apply:
+    needs: preview
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment: infrastructure
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Sign in to Azure (OIDC, gh-nidan-infra)
+        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ vars.AZURE_INFRA_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - name: Keep the running container image
+        run: bash .github/scripts/current-image.sh >> "$GITHUB_ENV"
+      - name: Apply
+        run: |
+          az deployment group create --resource-group "$RG" --name "nidan-${GITHUB_SHA::12}" \
+            --template-file infra/main.bicep --parameters infra/main.parameters.json \
+            --parameters deployPrincipalId="$DEPLOY_PRINCIPAL_ID" ownerPrincipalId="$OWNER_PRINCIPAL_ID" \
+                         authClientId="$NIDAN_WEB_CLIENT_ID" budgetContactEmails="[\"$BUDGET_EMAIL\"]" \
+                         containerImage="$CONTAINER_IMAGE" \
+            --query properties.outputs -o json > outputs.json
+          python3 - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import json
+          outputs = json.load(open("outputs.json"))
+          print("### Infrastructure outputs")
+          print("| Output | Value |")
+          print("|---|---|")
+          for name, item in outputs.items():
+              print(f"| {name} | `{item['value']}` |")
+          print()
+          print("Set the repository variables APP_URL, WEBAPP_NAME, ACR_NAME and STORAGE_ACCOUNT from these values.")
+          PY

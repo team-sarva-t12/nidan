@@ -1,0 +1,23 @@
+# Keep secrets, data and local tooling out of the image build context. The Dockerfile copies only the
+# requirements files and nidan/, but anything in the context reaches the builder (and its cache).
+.env
+.env.*
+.nidan-python
+.git/
+.github/
+data/
+docs/
+output/
+.reach-easy-build/
+infra/
+tests/
+scripts/
+**/__pycache__/
+**/*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.venv/
+venv/
+*.docx
+*.pptx
+*.pdf

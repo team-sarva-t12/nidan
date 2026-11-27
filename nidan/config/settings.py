@@ -172,6 +172,15 @@ class Settings(BaseSettings):
     langfuse_timeout_s: float = Field(default=10.0, gt=0, allow_inf_nan=False)
     langfuse_environment: str = "development"
     grafana_admin_password: SecretStr = Field(default=SecretStr(""), exclude=True)
+    # Hosting (Azure App Service). Who may do what, never how an investigation reasons, so all are excluded
+    # from fingerprints. 'local': today's rule (operator actions from 127.0.0.1 only). 'appservice': App Service
+    # Authentication signs users in and passes them in X-MS-CLIENT-PRINCIPAL; operator actions need operator_role.
+    auth_mode: Literal["local", "appservice"] = Field(default="local", exclude=True)
+    operator_role: str = Field(default="Nidan.Operator", min_length=1, exclude=True)
+    build_sha: str = Field(default="", exclude=True)  # commit the running image was built from (set in the image)
+    # Shared secret for POST /alert (header X-Nidan-Alert-Token). Empty: /alert is open locally as before, and
+    # disabled under auth_mode=appservice, where alerting systems cannot sign in.
+    alert_token: SecretStr = Field(default=SecretStr(""), exclude=True)
 
     @field_validator("openai_base_url", "anthropic_base_url", "langfuse_endpoint")
     @classmethod

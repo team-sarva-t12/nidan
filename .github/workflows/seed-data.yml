@@ -1,0 +1,70 @@
+name: Seed RCAEval data
+# Rebuild the 87 RCAEval cases from Zenodo (record 14590730), verified file by file against the frozen
+# benchmark manifest, then (mode "upload") copy them to the Azure Files share the Web App mounts at /app/data.
+# "verify-only" fetches and checks without touching Azure. Needs approval in the "production" environment.
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "verify-only: fetch and check; upload: also copy to the Azure Files share"
+        type: choice
+        options: [verify-only, upload]
+        default: verify-only
+
+permissions:
+  contents: read
+
+concurrency:
+  group: seed-data
+  cancel-in-progress: false
+
+jobs:
+  seed:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    environment: production
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.11"
+      - name: Install httpx (the approved pin from requirements.txt)
+        run: python -m pip install "$(grep -E '^httpx==' requirements.txt)"
+      - name: Fetch and verify the manifest's files from Zenodo
+        run: |
+          python scripts/seed_rcaeval.py --out rcaeval | tee seed.log
+          {
+            echo "### RCAEval seeding"
+            echo '```'
+            tail -1 seed.log
+            echo '```'
+            echo "Every file matched its archive CRC-32 and the frozen manifest's SHA-256."
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Sign in to Azure (OIDC, production environment)
+        if: ${{ inputs.mode == 'upload' }}
+        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - name: Upload to the Azure Files share (nidan-data/rcaeval)
+        if: ${{ inputs.mode == 'upload' }}
+        env:
+          STORAGE_ACCOUNT: ${{ vars.STORAGE_ACCOUNT }}
+        run: |
+          az storage file upload-batch \
+            --account-name "$STORAGE_ACCOUNT" \
+            --destination nidan-data \
+            --destination-path rcaeval \
+            --source rcaeval \
+            --auth-mode login \
+            --enable-file-backup-request-intent \
+            --max-connections 8 \
+            --output none
+          echo "Uploaded to \`$STORAGE_ACCOUNT/nidan-data/rcaeval\`." >> "$GITHUB_STEP_SUMMARY"

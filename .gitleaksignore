@@ -1,0 +1,5 @@
+# Reviewed false positives for the secret scan (CI job secret-scan). One fingerprint per line:
+# <commit>:<file>:<rule>:<line>. Add an entry only after checking the match is not a credential.
+
+# key == 'p95_latency_s' (a metric name compared in a loop), matched by the generic-api-key rule.
+3cbeea64fbbd154b5cc4a20a706293418bb9c316:nidan/eval/scoring.py:generic-api-key:208
