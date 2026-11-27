@@ -31,6 +31,8 @@ data/rcaeval/
 # data/runs/cache/ is covered by this rule too (content-addressed cache, never evidence).
 # Live-stack replay state: catalog.json and runs/ hold benchmark answers (incident -> case), never committed.
 data/live/
+# Incident memory: confirmed postmortems of live investigations (they name root causes), local only.
+data/memory/
 
 data/runs/*
 !data/runs/20261019T153938887769Z-1bdd49a447c2.json

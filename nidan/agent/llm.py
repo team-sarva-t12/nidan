@@ -21,6 +21,21 @@ from nidan.agent.offline import OfflineReasoner
 from nidan.config.settings import settings
 
 _LOG = structlog.get_logger(__name__)
+
+
+def describe_error(exc: BaseException, limit: int = 300) -> str:
+    """A short, readable cause for a failed model or tool call: the class, HTTP status and the provider's own
+    message (e.g. Anthropic's "Your credit balance is too low ..." on a 400), never the request or a key."""
+    body = getattr(exc, "body", None)
+    detail = None
+    if isinstance(body, dict):
+        error = body.get("error")
+        detail = error.get("message") if isinstance(error, dict) else body.get("message")
+    detail = str(detail or getattr(exc, "message", None) or exc or "").strip()
+    status = getattr(exc, "status_code", None)
+    text = type(exc).__name__ + (f" (HTTP {status})" if isinstance(status, int) else "")
+    text += f": {detail}" if detail else ""
+    return text if len(text) <= limit else text[: limit - 1] + "…"
 _JSON_START = re.compile(r"\{", re.MULTILINE)
 # Every reasoning request is compact JSON with a "task" field; reading it names the trace generation.
 _TASK_FIELD = re.compile(r'"task":\s*"([a-z_]+)"')
@@ -420,7 +435,7 @@ class MeteredProvider:
             response = self.provider.complete(system, user, cheap=cheap)
         except Exception as exc:
             # Recorded, then re-raised unchanged: tracing must not alter how a failure is handled.
-            self._remember(started_ns, system, user, cheap, None, error=type(exc).__name__)
+            self._remember(started_ns, system, user, cheap, None, error=describe_error(exc))
             raise
         self.prompt_tokens += response.prompt_tokens
         self.completion_tokens += response.completion_tokens

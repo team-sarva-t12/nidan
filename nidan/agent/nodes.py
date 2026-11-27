@@ -83,7 +83,7 @@ _OUTPUT_SCHEMAS: dict[str, dict[str, object]] = {
             "rollback": "how to undo the action",
             "requires_privilege": "true or false",
         },
-        "action_may_be_null": "set action to null if you propose no action",
+        "action_may_be_null": "set action to null only if you would take no action at all",
     },
 }
 
@@ -335,22 +335,34 @@ class ReasoningNodes:
                 documents.extend(dict(item.payload) for item in additions if item.kind == "knowledge")
             except ToolError:
                 additions = []
+        # Only the target's own procedures (and unscoped ones such as incident memory): runbooks for
+        # other services crowded out the relevant one and invited "no action".
         procedures = [
             {key: document.get(key) for key in ("service", "fault_type", "action_class", "text")}
             for document in documents
+            if document.get("service") in {None, target.suspected_service}
         ]
+        previous = (
+            state["remediation"].model_dump(mode="json")
+            if state.get("repair_fired") and state.get("remediation") is not None
+            else None
+        )
         request = {
             "task": "remediate",
             "output_schema": _OUTPUT_SCHEMAS["remediate"],
             "target_service": target.suspected_service,
             "fault_type": target.suspected_fault,
             "procedures": procedures,
-            "previous_action": (
-                state["remediation"].model_dump(mode="json")
-                if state.get("repair_fired") and state.get("remediation") is not None
-                else None
+            "previous_action": previous,
+            # The first round used to carry only the repair-round wording ("propose a revised action if
+            # the previous proposal was not accepted"), which a model could read as "nothing to revise".
+            # Neither wording states a validator rule (baseline rule 10).
+            "instruction": (
+                "The previous proposal was not accepted. Propose a revised action."
+                if previous is not None
+                else "Propose the action that would mitigate fault_type on target_service, using the procedures "
+                "supplied."
             ),
-            "instruction": "Propose a revised action if the previous proposal was not accepted.",
         }
         response = self.provider.complete(_REASONING_SYSTEM, _json(request))
         reasoning_errors: list[str] = []
@@ -396,14 +408,27 @@ class ReasoningNodes:
 
         entity_ids: dict[str, list[str]] = {}
         candidates = {item.service for item in observations if item.kind == "anomaly"}
-        listing = sorted(
-            observations,
-            key=lambda item: (
-                bool(item.payload.get("display_name")),
-                item.payload.get("display_name") not in candidates,
-                item.observation_id,
-            ),
-        )
+        if self._backends is not None:
+            # Live: ids whose logs hold the most failure-like lines first (Splunk's signal_lines), then
+            # anomaly candidates, then the id itself. Observation ids hash the random live case id, so
+            # ordering by them made the few probed opaque ids a lottery that differed on every run.
+            listing = sorted(
+                observations,
+                key=lambda item: (
+                    -_signal_lines(item.payload.get("signal_lines")),
+                    item.payload.get("display_name") not in candidates,
+                    str(item.payload.get("backend_id") or item.observation_id),
+                ),
+            )
+        else:  # fixtures and the frozen benchmark keep their recorded probe order
+            listing = sorted(
+                observations,
+                key=lambda item: (
+                    bool(item.payload.get("display_name")),
+                    item.payload.get("display_name") not in candidates,
+                    item.observation_id,
+                ),
+            )
         for observation in listing:
             if observation.kind != "entity":
                 continue
@@ -420,6 +445,11 @@ class ReasoningNodes:
         for backend_id in entity_ids.get("splunk", [])[: settings.entity_probe_limit]:
             if ("logs", "splunk", backend_id) not in existing:
                 observations.extend(self.registry.call("search_logs", service_id=backend_id))
+
+
+def _signal_lines(value: object) -> int:
+    """Splunk's count of failure-like log lines for one id; 0 when absent or malformed."""
+    return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else 0
 
 
 def _known_services(observations: Sequence[Observation], *, anchor_only: bool = False) -> list[str]:

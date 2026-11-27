@@ -26,6 +26,22 @@ from nidan.ingest.schedule import CATALOG_FILE, INCIDENTS_FILE, LIVE_DIR, MINUTE
 MAX_ACTIVE = 3  # one per application is the realistic maximum (online-boutique, sock-shop, train-ticket)
 ACTIVE = {"preparing", "running", "stopping"}
 
+# The answer key shown behind "Show answer key" on the Ingestion tab (never sent to a tool or the agent).
+# Code-fault wording comes from the RE3 telemetry itself (adservice logs and the frontend's failing GetAds spans).
+_ANSWER_KEY = {
+    "cpu": ("Infrastructure · CPU", "CPU exhaustion injected into {service}"),
+    "mem": ("Infrastructure · Memory", "Memory pressure injected into {service}"),
+    "disk": ("Infrastructure · Disk", "Disk I/O pressure injected into {service}"),
+    "delay": ("Network · Delay", "Network latency injected into {service}'s traffic"),
+    "loss": ("Network · Packet loss", "Packet loss injected into {service}'s traffic"),
+    "f3": ("Code · Broken method", "Code fault in {service}: its RPC method is broken, so callers get UNIMPLEMENTED "
+                                   "(gRPC 12); the service logs no error"),
+    "f4": ("Code · Exception", "Code fault in {service}: a NullPointerException on each request, so callers get "
+                               "UNKNOWN errors (gRPC 2)"),
+    "f5": ("Code · Startup failure", "Code fault in {service}: it cannot start (BindException: Address in use), so "
+                                     "callers get UNAVAILABLE (gRPC 14)"),
+}
+
 
 @dataclass
 class _Job:
@@ -73,6 +89,17 @@ class ReplayManager:
         timeline.save_catalog(timeline.build_catalog(self._rcaeval_root), self._live_dir)
         self._previews.clear()
         return self.incidents()
+
+    def answer_key(self) -> list[dict[str, str]]:
+        """Each incident's category and a one-line description, from the private catalog. For the operator's
+        screen only (it names the root service and fault), behind the page's "Show answer key" switch."""
+        catalog = timeline.load_catalog(self._live_dir / CATALOG_FILE.name)
+        rows = []
+        for case in catalog.cases:
+            category, text = _ANSWER_KEY.get(case.fault_type, ("Code · Other", "Code fault ({fault}) in {service}"))
+            rows.append({"incident": case.incident, "category": category,
+                         "description": text.format(service=case.root_service, fault=case.fault_type)})
+        return rows
 
     def _case(self, incident: str) -> tuple[CaseSlot, dict[str, str]]:
         catalog = timeline.load_catalog(self._live_dir / CATALOG_FILE.name)
@@ -158,8 +185,18 @@ class ReplayManager:
     # ------------------------------------------------------------ reporting
 
     def replays(self) -> list[dict[str, object]]:
-        """Every replay, newest first, with state and per-tool progress."""
-        entries = upload._read(self._live_dir / upload.REPLAYS_FILE.name, [])
+        """Recent replays (window ended within upload.REPLAY_SHOWN_S), newest first, with state and progress.
+
+        Each read first archives replays past upload.REPLAY_KEPT_S. Replays between the two ages are not listed
+        here but stay investigable (GET /replays, the Live target's earlier windows). One still playing in this
+        server is always listed.
+        """
+        now = self._clock()
+        with self._lock:
+            playing = {run_id for run_id, job in self._jobs.items() if job.state in ACTIVE}
+        upload.prune_replays(now, self._live_dir, keep=playing)
+        entries = [entry for entry in upload._read(self._live_dir / upload.REPLAYS_FILE.name, [])
+                   if entry["run_id"] in playing or not upload.replay_is_old(entry, now, upload.REPLAY_SHOWN_S)]
         ordered = sorted(entries, key=lambda entry: str(entry["window_start"]), reverse=True)
         return [self.describe(entry["run_id"], entry) for entry in ordered]
 

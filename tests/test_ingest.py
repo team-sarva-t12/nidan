@@ -533,6 +533,11 @@ def test_ui_ingestion_and_investigation_endpoints(rcaeval: Path, tmp_path: Path,
         prepared = client.post("/ingest/catalog")
         assert prepared.status_code == 200 and prepared.json()["catalog_ready"], prepared.text
         assert client.get("/ingest/preview/INC-002").json()["tools"]["prometheus"]["records"] == 8
+        answers = {row["incident"]: row for row in client.get("/ingest/answers").json()}
+        assert answers["INC-002"] == {"incident": "INC-002", "category": "Infrastructure · CPU",
+                                      "description": "CPU exhaustion injected into checkoutservice"}
+        assert answers["INC-001"]["category"] == "Infrastructure · Memory"
+        assert "checkoutservice" not in json.dumps(client.get("/ingest/incidents").json()), "only behind the switch"
         assert client.get("/ingest/preview/INC-9").status_code == 422
         assert client.post("/ingest/replays", json={"incident": "INC-099"}).status_code == 404
         run = client.post("/ingest/replays", json={"incident": "INC-002", "lead_seconds": 30}).json()

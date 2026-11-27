@@ -10,6 +10,7 @@ import re
 import uuid
 from collections import Counter, defaultdict
 from collections.abc import Callable, Mapping, Sequence
+from datetime import datetime, timedelta, timezone
 from typing import Annotated, Any, TypedDict
 
 import httpx
@@ -21,7 +22,7 @@ from nidan.access.tools import build_fixture_tools
 from nidan.agent.llm import MeteredProvider, Provider, build_provider
 from nidan.agent.nodes import ReasoningNodes
 from nidan.config.settings import settings
-from nidan.knowledge.store import KnowledgeStore
+from nidan.knowledge.store import KnowledgeStore, application_services
 from nidan.models import (
     Anomaly,
     Claim,
@@ -42,6 +43,8 @@ from nidan.verify.validators import (
 )
 
 _LOG = structlog.get_logger(__name__)
+# India Standard Time is a fixed UTC+05:30 (no daylight saving), so no tz database is needed on Windows.
+_IST = timezone(timedelta(hours=5, minutes=30), "IST")
 
 
 class InvestigationTelemetry:
@@ -182,8 +185,13 @@ class TraceRecorder:
         self.spans: list[dict[str, object]] = []
         self.flushed = False
         details = dict(context or {})
+        # Readable in the Langfuse list: "INC-086 | 14:58 IST | 27-11-2026". The incident (or application)
+        # comes from the caller when it knows one; the case id stays searchable as trace metadata.
+        started = datetime.now(_IST)
+        label = str(details.get("incident") or case_id)
+        self.name = f"{label} | {started:%H:%M} IST | {started:%d-%m-%Y}"
         self._common = [
-            _attribute("langfuse.trace.name", case_id),
+            _attribute("langfuse.trace.name", self.name),
             _attribute("langfuse.session.id", str(details.get("session_id") or "adhoc")),
             _attribute("langfuse.environment", settings.langfuse_environment),
             _attribute("langfuse.version", settings.prompt_version),
@@ -191,7 +199,8 @@ class TraceRecorder:
         tags = [str(tag) for tag in details.get("tags", []) if tag]
         if tags:
             self._common.append(_attribute("langfuse.trace.tags", tags))
-        self._trace_metadata = {str(key): value for key, value in dict(details.get("metadata") or {}).items()}
+        self._trace_metadata = {"case_id": case_id}
+        self._trace_metadata.update({str(key): value for key, value in dict(details.get("metadata") or {}).items()})
 
     def stage(
         self,
@@ -219,7 +228,8 @@ class TraceRecorder:
             ])
         )
         self.spans.extend(self._generation(stage_id, call) for call in calls)
-        self.spans.extend(self._tool(stage_id, tool) for tool in tools)
+        for tool in tools:
+            self.spans.extend(self._tool(stage_id, tool))
 
     def flush(self, verdict: Verdict | None = None, *, failed: bool = False) -> bool:
         """Close the root span with a case summary and send the whole trace once."""
@@ -250,8 +260,8 @@ class TraceRecorder:
             attributes.append(_attribute("langfuse.observation.level", "ERROR"))
             attributes.append(_attribute("langfuse.observation.status_message", "investigation raised an exception"))
         self.spans.append(
-            # Named after the case: Langfuse v4 lists traces by their root observation.
-            self._span(self.root_id, None, self.case_id, self.started_ns, time.time_ns(), failed, attributes)
+            # Named like the trace: Langfuse v4 lists traces by their root observation.
+            self._span(self.root_id, None, self.name, self.started_ns, time.time_ns(), failed, attributes)
         )
         return export_spans(self.spans)
 
@@ -299,13 +309,19 @@ class TraceRecorder:
             int(call["started_unix_ns"]), int(call["ended_unix_ns"]), bool(call.get("error")), attributes,
         )
 
-    def _tool(self, parent: str, record: Mapping[str, object]) -> dict[str, object]:
+    def _tool(self, parent: str, record: Mapping[str, object]) -> list[dict[str, object]]:
+        """The agent tool call, then one child span per request it sent to Splunk, Prometheus or Tempo."""
         started = int(record.get("started_unix_ns") or time.time_ns())
         ended = started + int(float(record.get("elapsed_ms") or 0.0) * 1_000_000)
+        vendor_calls = [call for call in record.get("vendor_calls") or [] if isinstance(call, Mapping)]
         attributes = [
             _attribute("langfuse.observation.type", "tool"),
             _attribute("langfuse.observation.metadata.success", bool(record.get("success"))),
+            _attribute("langfuse.observation.metadata.vendor_calls", len(vendor_calls)),
         ]
+        backends = sorted({str(call.get("backend")) for call in vendor_calls})
+        if backends:
+            attributes.append(_attribute("langfuse.observation.metadata.backends", ", ".join(backends)))
         if record.get("error"):
             # Expected tool failures (wrong namespace, budget) are warnings: the agent is meant to react.
             attributes.append(_attribute("langfuse.observation.level", "WARNING"))
@@ -314,7 +330,32 @@ class TraceRecorder:
             attributes.append(_attribute("langfuse.observation.input", _captured(record["input"])))
         if "output" in record:
             attributes.append(_attribute("langfuse.observation.output", _captured(record["output"])))
-        return self._span(_span_id(), parent, str(record.get("tool")), started, ended, False, attributes)
+        tool_id = _span_id()
+        spans = [self._span(tool_id, parent, str(record.get("tool")), started, ended, False, attributes)]
+        spans.extend(self._vendor(tool_id, call) for call in vendor_calls)
+        return spans
+
+    def _vendor(self, parent: str, call: Mapping[str, object]) -> dict[str, object]:
+        """One real backend request, named e.g. 'splunk · splunk_run_query' or 'prometheus · GET /api/v1/...'."""
+        started = int(call.get("started_unix_ns") or time.time_ns())
+        ended = started + int(float(call.get("elapsed_ms") or 0.0) * 1_000_000)
+        attributes = [
+            _attribute("langfuse.observation.type", "span"),
+            _attribute("langfuse.observation.metadata.backend", str(call.get("backend"))),
+            _attribute("langfuse.observation.metadata.transport", str(call.get("transport"))),
+            _attribute("langfuse.observation.metadata.operation", str(call.get("operation"))),
+            _attribute("langfuse.observation.metadata.success", bool(call.get("success"))),
+            _attribute("langfuse.observation.metadata.response_bytes", int(call.get("response_bytes") or 0)),
+        ]
+        if call.get("error"):
+            attributes.append(_attribute("langfuse.observation.level", "WARNING"))
+            attributes.append(_attribute("langfuse.observation.status_message", str(call["error"])))
+        if "request" in call:
+            attributes.append(_attribute("langfuse.observation.input", _captured(call["request"])))
+        if call.get("response"):
+            attributes.append(_attribute("langfuse.observation.output", _captured(call["response"])))
+        name = f"{call.get('backend')} · {call.get('operation')}"
+        return self._span(_span_id(), parent, name, started, ended, False, attributes)
 
     def _span(
         self,
@@ -396,6 +437,24 @@ def build_investigation_graph(
         raise ValueError("knowledge_backend=qdrant requires an explicitly configured optional store")
     if selected_knowledge is None and settings.enable_knowledge and settings.knowledge_backend == "memory":
         selected_knowledge = KnowledgeStore.for_case(case)
+    if case.get("data_source") == "live" and case.get("incident_memory") is True and selected_knowledge is not None:
+        # Confirmed postmortems of earlier live investigations, searched beside the runbooks. Only live
+        # investigations that ask for it read memory; fixture and benchmark runs never do.
+        from nidan.knowledge.memory import documents as memory_documents
+
+        remembered = memory_documents()
+        if remembered:
+            selected_knowledge = KnowledgeStore([*selected_knowledge.corpus(), *remembered])
+    window = case.get("live_window")
+    if case.get("data_source") == "live" and isinstance(window, Mapping) and selected_knowledge is not None:
+        # Only the investigated application's runbooks (plus unscoped documents such as incident memory):
+        # with no evidence, a model otherwise chased another application's services named in its runbooks.
+        services = application_services(window.get("namespace"))
+        if services is not None:
+            kept = [document for document in selected_knowledge.corpus()
+                    if document.get("service") is None or document.get("service") in services]
+            if kept:
+                selected_knowledge = KnowledgeStore(kept)
     if case.get("data_source") == "live":
         from nidan.access.live_tools import build_live_tools
 
@@ -580,6 +639,36 @@ def build_investigation_graph(
     def retry(state: InvestigationState) -> dict[str, object]:
         return {"retry_fired": True}
 
+    def telemetry_found(state: InvestigationState) -> str:
+        """Live only: stop before any model call when the window held no telemetry at all.
+
+        Triage failed (e.g. Prometheus returned no samples) and topology found no traces: the window is
+        empty, typically "last 30 minutes" chosen after a replay has finished. Reasoning over nothing only
+        spends money and invites guesses. A window with samples but no anomalies still continues.
+        """
+        if case.get("data_source") != "live" or state.get("observations") or state.get("anomalies"):
+            return "continue"
+        return "empty" if state.get("tool_errors") else "continue"
+
+    def no_telemetry(state: InvestigationState) -> dict[str, object]:
+        window = case.get("live_window")
+        scope = ""
+        if isinstance(window, Mapping):
+            try:
+                start = datetime.fromisoformat(str(window["window_start"]))
+                end = datetime.fromisoformat(str(window["window_end"]))
+                scope = f" for {window.get('namespace')} between {start:%d %b %H:%M} and {end:%H:%M} UTC"
+            except (KeyError, ValueError):
+                scope = f" for {window.get('namespace')}"
+        reasons = "; ".join(dict.fromkeys(str(error) for error in state.get("tool_errors", [])))
+        return {
+            "answer": (
+                f"No telemetry was found{scope} ({reasons}), so the investigation abstains without calling "
+                "the model. For a replayed incident, choose its window under 'Completed replay windows'."
+            ),
+            "claims": [],
+        }
+
     def repair(state: InvestigationState) -> dict[str, object]:
         result = reasoning.remediate({**state, "repair_fired": True})
         return {**result, "repair_fired": True}
@@ -609,6 +698,7 @@ def build_investigation_graph(
         ("hypothesise", reasoning.hypothesise),
         ("investigate", reasoning.investigate),
         ("retry", retry),
+        ("no_telemetry", no_telemetry),
         ("propagate", reasoning.propagate),
         ("verify", verify),
         ("decide", decide),
@@ -621,7 +711,8 @@ def build_investigation_graph(
 
     builder.add_edge(START, "triage")
     builder.add_edge("triage", "topology")
-    builder.add_edge("topology", "impact")
+    builder.add_conditional_edges("topology", telemetry_found, {"continue": "impact", "empty": "no_telemetry"})
+    builder.add_edge("no_telemetry", "finalize")
     builder.add_edge("impact", "reconcile")
     builder.add_edge("reconcile", "retrieve")
     builder.add_edge("retrieve", "hypothesise")

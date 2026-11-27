@@ -23,11 +23,13 @@ from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sse_starlette.sse import EventSourceResponse
 
-from nidan.access.live_tools import PrometheusHTTP
+from nidan.access.live_tools import LiveTool, LiveWindow, PrometheusHTTP
 from nidan.access.mcp import MCPClient
 from nidan.agent.graph import build_investigation_graph, telemetry
-from nidan.agent.llm import OfflineProvider, build_provider
+from nidan.agent.llm import OfflineProvider, build_provider, describe_error
 from nidan.api.alerts import AlertDeduplicator, normalize_alerts
+from nidan.api.intake import APPLICATIONS as _APPLICATIONS
+from nidan.api.intake import Intake, Scanner, parse_report
 from nidan.config.settings import settings
 from nidan.data.fixtures import load_fixture_suite
 from nidan.data.rcaeval import rcaeval_inventory, load_rcaeval_suite
@@ -35,6 +37,7 @@ from nidan.eval.runner import save_run
 from nidan.eval.scoring import score_case
 from nidan.ingest import upload
 from nidan.ingest.service import ReplayManager
+from nidan.knowledge import memory
 from nidan.models import GroundTruth, Observation, Verdict
 
 _LOG = structlog.get_logger(__name__)
@@ -57,12 +60,79 @@ class LiveInvestigationRequest(BaseModel):
     run_id: str | None = Field(default=None, pattern=r"^INC-\d{3}-\d{8}T\d{4}$")
     namespace: str | None = Field(default=None, pattern=r"^[a-z0-9][a-z0-9-]{0,62}$")
     provider: Literal["offline", "configured"] = "configured"
+    incident_memory: bool = False  # also retrieve confirmed postmortems of earlier live investigations
+    minutes: int | None = Field(default=None, ge=10, le=120)  # "now" look-back; default live_window_minutes
+    report: str | None = Field(default=None, max_length=500)  # the reporter's words: kept in the record only
 
     @model_validator(mode="after")
     def _one_target(self) -> LiveInvestigationRequest:
         if self.run_id and self.namespace:
             raise ValueError("give a replay run_id or an application namespace, not both")
         return self
+
+
+class IntakeRequest(BaseModel):
+    """A free-text incident report, e.g. "go and check the cpu issue"."""
+
+    model_config = ConfigDict(extra="forbid")
+    text: str = Field(max_length=2000)
+
+
+def _open_live() -> tuple[dict[str, MCPClient], PrometheusHTTP | None]:
+    """Fresh Prometheus and Tempo connections (one set per scanning thread: MCP sessions are stateful)."""
+    clients = {
+        name: MCPClient(url, headers={key: value.get_secret_value()
+                                      for key, value in settings.mcp_headers.get(name, {}).items()},
+                        reviewed_tools=settings.mcp_reviewed_tools.get(name, ()), label=name)
+        for name, url in settings.mcp_endpoints.items() if name in {"prometheus", "tempo"}
+    }
+    reader = PrometheusHTTP.from_settings() if "prometheus" not in clients else None
+    return clients, reader
+
+
+def _close_live(clients: Mapping[str, MCPClient], reader: PrometheusHTTP | None) -> None:
+    for client in clients.values():
+        client.close()
+    if reader is not None:
+        reader.close()
+
+
+def _live_scanner() -> Scanner:
+    """Scan the live stack the way an investigation reads it (same tools, same read-only queries)."""
+
+    def detect(namespace: str, start: datetime, end: datetime, families: tuple[str, ...] | None) -> list[Any]:
+        clients, reader = _open_live()
+        try:
+            return LiveTool("detect_anomalies", clients, case_id="intake", window=LiveWindow(namespace, start, end),
+                            apm="tempo", prometheus_http=reader, metrics=families)()
+        finally:
+            _close_live(clients, reader)
+
+    def error_spans(namespace: str, start: datetime, end: datetime) -> dict[str, int]:
+        clients, reader = _open_live()
+        try:
+            return LiveTool("query_metric", clients, case_id="intake", window=LiveWindow(namespace, start, end),
+                            apm="tempo").error_span_counts()
+        finally:
+            _close_live(clients, reader)
+
+    def replay_for(namespace: str, start: datetime, end: datetime) -> str | None:
+        return _incident_for({"namespace": namespace, "window_start": start.isoformat(),
+                              "window_end": end.isoformat()})
+
+    return Scanner(detect=detect, error_spans=error_spans if "tempo" in settings.mcp_endpoints else None,
+                   replay_for=replay_for)
+
+
+class MemoryRequest(BaseModel):
+    """Confirm a finished live investigation's root cause, so it is remembered for similar incidents."""
+
+    model_config = ConfigDict(extra="forbid")
+    investigation_id: str = Field(pattern=r"^[0-9a-f]{32}$")
+    service: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,80}$")
+    fault_type: Literal["cpu_saturation", "memory_leak", "disk_pressure", "network_delay", "packet_loss",
+                        "code_exception", "connection_pool", "socket_failure", "unknown"]
+    note: str = Field(default="", max_length=300)
 
 
 class ReplayRequest(BaseModel):
@@ -83,6 +153,21 @@ def _local_only(request: Request) -> None:
     in-process or Unix-socket caller, which is local too; over TCP the server always reports one."""
     if request.client is not None and request.client.host not in _LOCAL_HOSTS:
         raise HTTPException(403, "Ingestion actions are allowed only from this computer")
+
+
+def _incident_for(window: Mapping[str, object]) -> str | None:
+    """The incident a live investigation read: its replay's, or the replay of that application whose window
+    overlaps the investigated minutes ("now" mode). None when no replay matches."""
+    run_id = window.get("run_id")
+    if isinstance(run_id, str) and run_id.startswith("INC-"):
+        return run_id[:7]
+    start, end = str(window.get("window_start", "")), str(window.get("window_end", ""))
+    for entry in upload._read(upload.REPLAYS_FILE, []):
+        if (entry.get("namespace") == window.get("namespace")
+                and datetime.fromisoformat(entry["window_start"]) < datetime.fromisoformat(end)
+                and datetime.fromisoformat(entry["window_end"]) > datetime.fromisoformat(start)):
+            return str(entry["incident"])
+    return None
 
 
 def _ingest_errors(action: Callable[[], object]) -> object:
@@ -140,7 +225,7 @@ class Investigations:
                         key: value.get_secret_value() for key, value in settings.mcp_headers.get(name, {}).items()
                     }
                     clients[name] = MCPClient(
-                        url, headers=headers, reviewed_tools=settings.mcp_reviewed_tools.get(name, ())
+                        url, headers=headers, reviewed_tools=settings.mcp_reviewed_tools.get(name, ()), label=name
                     )
                 case["mcp_clients"] = clients
                 if "prometheus" not in clients:
@@ -149,6 +234,11 @@ class Investigations:
                         case["prometheus_http"] = prometheus_http
             case["trace_id"] = identity
             provider = OfflineProvider() if case.get("provider_choice") == "offline" else build_provider()
+            window = case.get("live_window")
+            # The Langfuse trace is named after the incident (else the application) rather than the random case id.
+            incident = ""
+            if isinstance(window, Mapping):
+                incident = _incident_for(window) or str(window.get("namespace") or "")
             self._emit(
                 job,
                 "started",
@@ -164,6 +254,7 @@ class Investigations:
                 trace_context={
                     "session_id": "api",
                     "tags": ["api", str(case.get("data_source", settings.data_source))],
+                    "incident": incident,
                 },
             )
             initial = {
@@ -199,7 +290,7 @@ class Investigations:
                 "verdict": verdict.model_dump(mode="json"),
                 "metrics": metrics,
             }
-            for key in ("live_window", "live_backends"):  # what a live investigation read, and from where
+            for key in ("live_window", "live_backends", "report"):  # what a live investigation read, from where, why
                 if case.get(key):
                     record[key] = case[key]
             path = save_run(record)
@@ -207,10 +298,9 @@ class Investigations:
                 job, "complete", {"verdict": verdict.model_dump(mode="json"), "metrics": metrics, "record": str(path)}
             )
         except Exception as exc:  # noqa: BLE001 -- isolate background jobs and always emit a terminal event
-            _LOG.error("investigation_failed", investigation_id=identity, error_type=type(exc).__name__)
-            self._emit(
-                job, "failed", {"error": type(exc).__name__, "message": "Investigation failed; inspect server logs."}
-            )
+            cause = describe_error(exc)
+            _LOG.error("investigation_failed", investigation_id=identity, error=cause)
+            self._emit(job, "failed", {"error": type(exc).__name__, "message": "Investigation failed: " + cause})
         finally:
             for client in clients.values():
                 client.close()
@@ -255,7 +345,8 @@ def create_app() -> FastAPI:
                 return case
         raise HTTPException(404, "Unknown case")
 
-    def live_case(run_id: str | None = None, namespace: str | None = None) -> dict[str, object]:
+    def live_case(run_id: str | None = None, namespace: str | None = None,
+                  minutes: int | None = None) -> dict[str, object]:
         """A live case: one completed replay's window (run_id); one application's last live_window_minutes up to
         now (namespace), as a real alert would; or, with neither, settings.live_scope over the same minutes.
 
@@ -287,7 +378,7 @@ def create_app() -> FastAPI:
         elif namespace is not None:
             # "Now" for one application, fixed when the investigation starts: every tool reads the same minutes.
             end = datetime.now(UTC)
-            start = end - timedelta(minutes=settings.live_window_minutes)
+            start = end - timedelta(minutes=minutes or settings.live_window_minutes)
             case["live_window"] = {"run_id": None, "namespace": namespace,
                                    "window_start": start.isoformat(), "window_end": end.isoformat()}
         return case
@@ -305,6 +396,7 @@ def create_app() -> FastAPI:
             "prompt_version": settings.prompt_version,
             "live_configured": bool(settings.mcp_endpoints),
             "live_window_minutes": settings.live_window_minutes,
+            "abstention_threshold": settings.abstention_threshold,
             "storage": "json_files",
             "limitations": [
                 "Live vendors require verified MCP schemas and credentials.",
@@ -329,15 +421,79 @@ def create_app() -> FastAPI:
 
     @app.post("/investigate/live", status_code=202)
     def start_live(request: Request, body: LiveInvestigationRequest | None = None) -> dict[str, str]:
-        case = live_case(body.run_id if body else None, body.namespace if body else None)
+        case = live_case(body.run_id if body else None, body.namespace if body else None,
+                         body.minutes if body else None)
         case["provider_choice"] = body.provider if body else "configured"
+        case["incident_memory"] = bool(body and body.incident_memory)
+        if body and body.report:
+            case["report"] = body.report  # saved in the run record; never sent to the reasoning model
         return request.app.state.investigations.start(case)
+
+    # ------------------------------------------------------------ incident reports and recent incidents
+
+    def _require_live_stack() -> None:
+        live_case()  # raises 503 naming what is missing when the live tools are not configured
+
+    @app.post("/intake")
+    def intake(body: IntakeRequest) -> dict[str, object]:
+        """Read a free-text report; refuse it kindly if it is not an incident, else find matching live signals.
+
+        Matching means anomalies in each application's recent telemetry (and failed spans for errors), never
+        the replays' private answers. The page then investigates the strongest candidate."""
+        parsed = parse_report(body.text, default_minutes=settings.live_window_minutes)
+        if not parsed.accepted:
+            return {**parsed.view(), "candidates": []}
+        _require_live_stack()
+        candidates = _live_scanner().scan(parsed)
+        symptoms = " and ".join(parsed.view()["symptom_labels"]) or "any"
+        message = (f"Found {len(candidates)} application(s) with {symptoms} signals in the last {parsed.minutes} "
+                   "minutes." if candidates else
+                   f"No {symptoms} signals in the last {parsed.minutes} minutes in "
+                   f"{', '.join(parsed.applications)}: nothing to investigate right now.")
+        return {**parsed.view(), "message": message, "candidates": candidates}
+
+    @app.get("/live/recent")
+    def live_recent(minutes: int | None = Query(default=None, ge=10, le=120)) -> dict[str, object]:
+        """Applications with anomalies (or failed spans) in the last N minutes: 'incidents happening now'."""
+        _require_live_stack()
+        span = minutes or settings.live_window_minutes
+        candidates = _live_scanner().scan(Intake(True, applications=list(_APPLICATIONS), minutes=span))
+        return {"minutes": span, "candidates": candidates}
+
+    # ------------------------------------------------------------ incident memory (confirmed postmortems)
+
+    @app.get("/memory")
+    def memory_list() -> object:
+        return memory.load()
+
+    @app.post("/memory", status_code=201, dependencies=[Depends(_local_only)])
+    def memory_confirm(body: MemoryRequest) -> object:
+        path = Path("data/runs") / f"api-{body.investigation_id}.json"
+        if not path.is_file():
+            raise HTTPException(404, "No saved record for that investigation (it may still be running)")
+        record = json.loads(path.read_text(encoding="utf-8"))
+        if not record.get("live_window"):
+            raise HTTPException(409, "Only live investigations of a replay window or an application can be remembered")
+        entry = memory.entry_from_run(record, service=body.service, fault_type=body.fault_type, note=body.note,
+                                      incident=_incident_for(record["live_window"]))
+        return memory.add(entry)
+
+    @app.delete("/memory/{memory_id}", dependencies=[Depends(_local_only)])
+    def memory_delete(memory_id: str = FastAPIPath(pattern=r"^mem-[0-9a-f]{12}$")) -> object:
+        if not memory.delete(memory_id):
+            raise HTTPException(404, "No such memory entry")
+        return {"deleted": memory_id}
 
     # ------------------------------------------------------------ ingestion (Ingestion tab of the page)
 
     @app.get("/ingest/incidents")
     def ingest_incidents(request: Request) -> object:
         return request.app.state.replays.incidents()
+
+    @app.get("/ingest/answers", dependencies=[Depends(_local_only)])
+    def ingest_answers(request: Request) -> object:
+        """The answer key (category, description) for the Ingestion tab's "Show answer key" switch only."""
+        return _ingest_errors(request.app.state.replays.answer_key)
 
     @app.post("/ingest/catalog", dependencies=[Depends(_local_only)])
     def ingest_catalog(request: Request) -> object:

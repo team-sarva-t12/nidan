@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import re
+from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -947,6 +949,8 @@ def test_reconciliation_prompt_does_not_receive_validator_rules() -> None:
             "text": "restore the previous pool configuration",
         },
     )
+    other = knowledge.model_copy(update={"observation_id": "kb-2", "service": "ledger", "payload": {
+        "service": "ledger", "fault_type": "memory_leak", "action_class": "restart_service", "text": "restart"}})
     state = {
         "hypotheses": [
             Hypothesis(
@@ -957,15 +961,17 @@ def test_reconciliation_prompt_does_not_receive_validator_rules() -> None:
                 confidence=0.8,
             )
         ],
-        "observations": [knowledge],
+        "observations": [knowledge, other],
     }
 
     nodes.remediate(state)
 
     prompt = json.loads(provider.request)
     assert prompt["task"] == "remediate"
-    assert "procedures" in prompt
     assert not {"validation", "validator_rules", "checks"} & prompt.keys()
+    assert [p["service"] for p in prompt["procedures"]] == ["checkout"], "only the target's own procedures"
+    assert prompt["previous_action"] is None and prompt["instruction"].startswith("Propose the action that would")
+    assert "revised" not in prompt["instruction"], "the first round must not read as a repair request"
 
 
 def test_rcaeval_loader_reads_local_json_metrics_logs_and_traces(tmp_path) -> None:
@@ -1728,7 +1734,8 @@ def test_trace_is_one_tree_of_stages_generations_and_tools(monkeypatch: pytest.M
     by_id = {span["spanId"]: span for span in spans}
     roots = [span for span in spans if "parentSpanId" not in span]
 
-    assert len(roots) == 1 and roots[0]["name"] == "fixture-01"
+    name = roots[0]["name"]
+    assert len(roots) == 1 and re.fullmatch(r"fixture-01 \| \d{2}:\d{2} IST \| \d{2}-\d{2}-\d{4}", name), name
     assert {span["traceId"] for span in spans} == {"0123456789abcdef0123456789abcdef"}
     stages = [span for span in spans if span.get("parentSpanId") == roots[0]["spanId"]]
     assert {"triage", "reconcile", "hypothesise", "propagate", "finalize"} <= {span["name"] for span in stages}
@@ -1742,9 +1749,26 @@ def test_trace_is_one_tree_of_stages_generations_and_tools(monkeypatch: pytest.M
         attributes = _attributes(span)
         if attributes["langfuse.observation.type"] in {"generation", "tool"}:
             assert span["parentSpanId"] in stage_ids
-        assert attributes["langfuse.trace.name"] == "fixture-01"
+        assert attributes["langfuse.trace.name"] == name
         assert attributes["langfuse.session.id"] == "smoke-1"
     assert _attributes(roots[0])["langfuse.trace.metadata.arm"] == "x"
+    assert _attributes(roots[0])["langfuse.trace.metadata.case_id"] == "fixture-01", "case id stays searchable"
+
+
+def test_trace_name_uses_the_incident_and_india_time(monkeypatch: pytest.MonkeyPatch) -> None:
+    from datetime import UTC
+
+    from nidan.agent import graph
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime(2026, 11, 27, 9, 28, tzinfo=UTC).astimezone(tz)
+
+    monkeypatch.setattr(graph, "datetime", Clock)
+    recorder = graph.TraceRecorder("live-0123", "0" * 32, {"incident": "INC-086"})
+    assert recorder.name == "INC-086 | 14:58 IST | 27-11-2026"
+    assert graph.TraceRecorder("RE2-OB_x", "0" * 32).name == "RE2-OB_x | 14:58 IST | 27-11-2026"
 
 
 def test_offline_generations_report_zero_cost(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1862,7 +1886,7 @@ def test_a_crashing_investigation_still_sends_its_trace_marked_as_error(monkeypa
     failed_call = next(span for span in spans if span["name"] == "llm.hypothesise")
 
     assert root["status"]["code"] == 2 and _attributes(root)["langfuse.observation.level"] == "ERROR"
-    assert _attributes(failed_call)["langfuse.observation.status_message"] == "RuntimeError"
+    assert _attributes(failed_call)["langfuse.observation.status_message"] == "RuntimeError: provider outage"
 
 
 def test_without_langfuse_settings_nothing_is_recorded_or_sent(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -2723,3 +2747,18 @@ def test_run_record_names_the_model_snapshots_that_answered() -> None:
 
     assert record["models_used"] == ["offline-rules-v1"]
     assert record["cases"][0]["diagnostics"]["models"] == ["offline-rules-v1"]
+
+
+def test_failed_model_calls_report_the_providers_own_message() -> None:
+    from nidan.agent.llm import describe_error
+
+    class BadRequestError(Exception):
+        status_code = 400
+        body = {"type": "error", "error": {"type": "invalid_request_error",
+                                           "message": "Your credit balance is too low to access the Anthropic API."}}
+
+    assert describe_error(BadRequestError("Error code: 400 - {...}")) == (
+        "BadRequestError (HTTP 400): Your credit balance is too low to access the Anthropic API.")
+    assert describe_error(ValueError("bad value")) == "ValueError: bad value"
+    assert describe_error(RuntimeError()) == "RuntimeError"
+    assert len(describe_error(ValueError("x" * 1000))) == 300

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from datetime import datetime
 import math
 import re
 from collections.abc import Callable
@@ -18,6 +19,7 @@ from nidan.access.live_tools import (
     build_promql,
     build_spl,
     build_splunk_listing,
+    live_metric_names,
     validate_dql,
     validate_promql,
     validate_spl,
@@ -548,9 +550,9 @@ class SplunkMCP:
         else:
             arguments = body["params"]["arguments"]
             self.calls.append(arguments)
-            if arguments["query"].startswith("| tstats"):
-                rows = [{"service_id": "app:cartservice:prod", "count": "17778"},
-                        {"service_id": "app:86a1b9:prod", "count": "20"}]
+            if "| stats count, sum(signal) as signal_lines by service_id" in arguments["query"]:
+                rows = [{"service_id": "app:cartservice:prod", "count": "17778", "signal_lines": "0"},
+                        {"service_id": "app:86a1b9:prod", "count": "20", "signal_lines": "12"}]
             else:
                 service = re.search(r'service_id="([^"]+)"', arguments["query"])[1]
                 rows = [{"_raw": "NullPointerException at AdService.getAds(AdService.java:121)", "level": "error",
@@ -566,18 +568,26 @@ def test_replay_window_spl_is_absolute_scoped_and_validated() -> None:
     search = build_spl("app:cartservice:prod", window)
     listing = build_splunk_listing(window)
     assert search == (f'index="main" namespace="online-boutique" service_id="app:cartservice:prod" '
-                      f"earliest={EARLIEST} latest={LATEST} | head 1000 | fields _time _raw service_id level")
-    assert listing == (f'| tstats count where index="main" namespace="online-boutique" '
-                       f"earliest={EARLIEST} latest={LATEST} by service_id")
+                      f"earliest={EARLIEST} latest={LATEST} "
+                      '| eval signal=if(match(_raw, "(?i)exception|error|traceback|panic|fatal"), 1, 0) '
+                      "| sort 0 -signal -_time | head 1000 | eval _raw=substr(_raw, 1, 1000) "
+                      "| fields _time _raw service_id level"), "failure-like lines first, each line capped"
+    assert listing == (f'index="main" namespace="online-boutique" earliest={EARLIEST} latest={LATEST} '
+                       '| eval signal=if(match(_raw, "(?i)exception|error|traceback|panic|fatal"), 1, 0) '
+                       "| stats count, sum(signal) as signal_lines by service_id")
     validate_spl(search)
     validate_spl(listing)
     for tampered in (
         search.replace(f"earliest={EARLIEST}", "earliest=-30m"),  # relative start, absolute end
         search.replace(f"earliest={EARLIEST}", "earliest=1795600000"),  # longer than 6 hours
         search + " | delete",
+        search.replace("substr(_raw, 1, 1000)", "substr(_raw, 1, 99999999)"),  # the line cap is fixed
+        search.replace("| sort 0 -signal -_time ", "| sort 0 -signal -_time | outputlookup x "),
         search.replace("| fields _time _raw service_id level", "| outputlookup stolen"),
         listing + " | collect index=main",
-        listing.replace("tstats count", "tstats sum(x)"),
+        listing.replace("sum(signal)", "sum(x)"),
+        listing.replace("(?i)exception|error", "(?i)exception|error|password"),  # only the fixed pattern
+        listing.replace("| stats", "| outputlookup stolen | stats"),
     ):
         with pytest.raises(ToolError):
             validate_spl(tampered)
@@ -593,8 +603,9 @@ def test_splunk_mcp_server_lists_ids_and_reads_logs_inside_the_replay_window() -
                        reviewed_tools={"splunk_run_query"})
     window = LiveWindow.from_replay(REPLAY)
     entities = LiveTool("list_entities", {"splunk": client}, case_id="live", window=window)(backend="splunk")
-    assert [(item.payload["backend_id"], item.payload["display_name"]) for item in entities] == [
-        ("app:cartservice:prod", "cartservice"), ("app:86a1b9:prod", "86a1b9")]
+    assert [(item.payload["backend_id"], item.payload["display_name"], item.payload["signal_lines"])
+            for item in entities] == [("app:cartservice:prod", "cartservice", 0), ("app:86a1b9:prod", "86a1b9", 12)]
+    assert entities[0].payload["log_lines"] == 17778
     assert all(item.service == "unknown" for item in entities), "only reconciliation names a service"
     logs = LiveTool("search_logs", {"splunk": client}, case_id="live", window=window)(service_id="app:86a1b9:prod")
     records = logs[0].payload["records"]
@@ -618,6 +629,7 @@ def test_splunk_run_query_is_refused_unless_reviewed() -> None:
 
 
 START_S = 1795699320  # 13:22:00 UTC, the replay window's start
+CPU = 'container_cpu_usage_seconds_total{namespace="online-boutique"}'
 GRAFANA_REQUIRED = {"query_prometheus": ["datasourceUid", "expr", "endTime"],
                     "list_prometheus_label_values": ["datasourceUid", "labelName"],
                     "search_tempo_traces": ["datasourceUid", "query"], "get_tempo_trace": ["datasourceUid", "trace_id"],
@@ -664,6 +676,8 @@ class GrafanaMCP:
     @staticmethod
     def reply(name: str, args: dict) -> object:
         if name == "query_prometheus":
+            if not args.get("expr", CPU).startswith("container_cpu_usage_seconds_total{"):
+                return {"data": []}  # this fake holds only the CPU family; the others have no series
             return {"data": [{"metric": {"__name__": "container_cpu_usage_seconds_total", "service": service,
                                          "namespace": "online-boutique"},
                               "values": [[START_S + 15 * step, str(_cpu(service, step))] for step in range(97)]}
@@ -693,8 +707,10 @@ def test_mcp_grafana_prometheus_reads_the_replay_window_as_a_range_query() -> No
     window = LiveWindow.from_replay(REPLAY)
     anomalies = LiveTool("detect_anomalies", {"prometheus": client}, case_id="live", window=window, apm="tempo")()
     assert {item.service for item in anomalies} == {"checkoutservice"}
-    name, args = server.calls[0]
-    assert name == "query_prometheus" and args == {
+    queries = [args for name, args in server.calls if name == "query_prometheus"]
+    assert len(queries) == len(live_metric_names()), "one range query per replayed metric family"
+    args = next(item for item in queries if item["expr"].startswith("container_cpu"))
+    assert args == {
         "datasourceUid": "grafanacloud-prom", "expr": 'container_cpu_usage_seconds_total{namespace="online-boutique"}',
         "queryType": "range", "startTime": "2026-11-26T13:22:00Z", "endTime": "2026-11-26T13:46:01Z",
         "stepSeconds": 15}
@@ -840,7 +856,7 @@ class PrometheusAPI:
         if self.status != 200:
             return httpx.Response(self.status, text="unauthorized: token secret-value lacks scope")
         if request.url.path.endswith("/api/v1/query_range"):
-            matrix = GrafanaMCP.reply("query_prometheus", {})["data"]
+            matrix = GrafanaMCP.reply("query_prometheus", {"expr": request.url.params["query"]})["data"]
             return httpx.Response(200, json={"status": "success", "data": {"resultType": "matrix", "result": matrix}})
         if request.url.path.endswith("/api/v1/label/service/values"):
             return httpx.Response(200, json={"status": "success", "data": ["checkoutservice", "frontend"]})
@@ -861,14 +877,16 @@ def test_prometheus_over_https_reads_the_replay_window_with_two_fixed_gets() -> 
     anomalies = LiveTool("detect_anomalies", {}, case_id="live", window=window, apm="tempo",
                          prometheus_http=reader)()
     assert {item.service for item in anomalies} == {"checkoutservice"}
-    assert anomalies[0].query.startswith('container_cpu_usage_seconds_total{namespace="online-boutique"} from')
+    assert anomalies[0].query.startswith('{namespace="online-boutique"} for 23 replayed metric families from')
     entities = LiveTool("list_entities", {}, case_id="live", window=window, prometheus_http=reader)(
         backend="prometheus")
     assert [(item.payload["backend_id"], item.service) for item in entities] == [
         ("k8s_container:checkoutservice", "checkoutservice"), ("k8s_container:frontend", "frontend")]
-    first, second = server.requests
-    assert first.method == second.method == "GET"
-    assert first.url.path == "/api/prom/api/v1/query_range" and dict(first.url.params) == {
+    ranges = [r for r in server.requests if r.url.path == "/api/prom/api/v1/query_range"]
+    second = next(r for r in server.requests if r.url.path.endswith("/values"))
+    first = next(r for r in ranges if r.url.params["query"].startswith("container_cpu"))
+    assert len(ranges) == len(live_metric_names()) and all(r.method == "GET" for r in server.requests)
+    assert dict(first.url.params) == {
         "query": 'container_cpu_usage_seconds_total{namespace="online-boutique"}',
         "start": "2026-11-26T13:22:00Z", "end": "2026-11-26T13:46:01Z", "step": "15"}
     assert second.url.path == "/api/prom/api/v1/label/service/values"
@@ -888,7 +906,7 @@ def test_prometheus_https_failures_are_tool_errors_without_secrets(monkeypatch: 
     assert "secret" not in str(error.value) and "read-token" not in str(error.value)
     monkeypatch.setattr(live_tools, "settings", Settings(_env_file=None, mcp_max_response_bytes=100))
     with pytest.raises(ToolError, match="byte limit"):
-        _prometheus(PrometheusAPI()).query_range("x", "a", "b", 15)
+        _prometheus(PrometheusAPI()).query_range(CPU, "a", "b", 15)
     for url in ("http://prometheus.test/api/prom", "https://user:pass@prometheus.test/api/prom"):
         with pytest.raises(ValueError, match="HTTPS"):
             PrometheusHTTP(url, "id", "token")
@@ -903,8 +921,8 @@ def test_prometheus_mcp_samples_are_not_cut_by_the_log_row_limit(monkeypatch: py
     server = GrafanaMCP()
     client = MCPClient("https://grafana.test/mcp", transport=httpx.MockTransport(server))
     tool = LiveTool("detect_anomalies", {"prometheus": client}, case_id="live", window=LiveWindow.from_replay(REPLAY))
-    rows = tool._read("prometheus", "query", {"query": "x"}, {"query_prometheus": {"datasourceUid": "u",
-                                                                                     "expr": "x", "endTime": "e"}})
+    rows = tool._read("prometheus", "query", {"query": CPU}, {"query_prometheus": {"datasourceUid": "u",
+                                                                                     "expr": CPU, "endTime": "e"}})
     assert len(rows) == 3 * 97
     client.close()
 
@@ -1033,6 +1051,7 @@ def test_only_completed_replays_can_be_investigated_newest_first(tmp_path, monke
     from nidan.ingest import upload
 
     monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(upload, "_now", lambda: datetime.fromisoformat("2026-11-26T14:00:00+00:00").timestamp())
     with pytest.raises(FileNotFoundError, match="no completed replay"):
         upload.completed_replay()
     stopped = {**REPLAY, "run_id": "INC-076-20261126T1250", "window_start": "2026-11-26T12:50:00+00:00",
@@ -1051,8 +1070,10 @@ def test_api_pins_a_live_investigation_to_a_completed_replay(tmp_path, monkeypat
     from fastapi.testclient import TestClient
 
     from nidan.api import main
+    from nidan.ingest import upload
 
     monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(upload, "_now", lambda: datetime.fromisoformat("2026-11-26T14:00:00+00:00").timestamp())
     _replays(tmp_path, [{**REPLAY, "incident": "INC-076", "signals": ["metrics"], "complete": True}])
     endpoints = {name: f"https://{name}.test/mcp" for name in ("splunk", "dynatrace", "prometheus", "tempo",
                                                                 "experience")}
@@ -1086,3 +1107,438 @@ def test_live_knowledge_documents_use_the_same_blind_payload_as_fixture_tools(mo
         assert observation.payload['source'] == 'knowledge_corpus'
         assert not {'is_decoy', 'plausibility'} & observation.payload.keys()
 
+
+# ---------------------------------------------------------------- incident memory (confirmed postmortems)
+
+def _live_record(investigation_id: str = "a" * 32) -> dict:
+    """A saved live run record, as the API writes it, for a checkoutservice CPU incident."""
+    anomaly = {"kind": "anomaly", "service": "checkoutservice", "source": "prometheus", "observation_id": "o1",
+               "payload": {"metric": "container_cpu_usage_seconds_total:rate", "direction": "increase",
+                           "z_score": 25.7}}
+    logs = {"kind": "logs", "service": "unknown", "source": "splunk", "observation_id": "o2",
+            "payload": {"records": [{"fault_signature": "cpu_saturation", "severity": "error",
+                                     "template": "worker queue full"}]}}
+    return {"run_id": f"api-{investigation_id}", "live_window": REPLAY,
+            "events": [{"stage": "triage", "update": {"observations": [anomaly, logs]}}],
+            "verdict": {"remediation": {"action_class": "scale_capacity", "description": "add worker capacity"}}}
+
+
+def test_a_confirmed_incident_becomes_a_retrievable_postmortem(tmp_path) -> None:
+    from nidan.knowledge import memory
+
+    path = tmp_path / "memory.json"
+    with pytest.raises(ValueError, match="unknown fault class"):
+        memory.entry_from_run(_live_record(), service="checkoutservice", fault_type="cpu", incident="INC-076")
+    entry = memory.entry_from_run(_live_record(), service="checkoutservice", fault_type="cpu_saturation",
+                                  note="confirmed from the CPU graph", incident="INC-076")
+    assert entry["memory_id"].startswith("mem-") and entry["action_class"] == "scale_capacity"
+    for words in ("INC-076", "checkoutservice cpu saturation", "container_cpu_usage_seconds_total",
+                  "cpu_saturation", "worker queue full", "scale_capacity", "confirmed from the CPU graph"):
+        assert words in entry["text"], words
+    memory.add(entry, path)
+    memory.add(entry, path)  # the same run, service and fault replaces rather than duplicates
+    assert [item["memory_id"] for item in memory.load(path)] == [entry["memory_id"]]
+    (document,) = memory.documents(path)
+    assert document["document_type"] == "incident_memory" and document["service"] is None, "unscoped library"
+    assert memory.delete(entry["memory_id"], path) and memory.load(path) == []
+    assert not memory.delete(entry["memory_id"], path)
+
+
+def _memory_run(use_memory: bool) -> list:
+    """One live 3-tool investigation on fakes; the incident-memory knowledge observations it retrieved."""
+    from nidan.agent.graph import build_investigation_graph
+    from nidan.agent.llm import OfflineProvider
+
+    tempo, splunk, prometheus = TempoNativeMCP(), SplunkMCP(), PrometheusAPI()
+    clients = {"tempo": MCPClient("https://t.test/mcp", transport=httpx.MockTransport(tempo)),
+               "splunk": MCPClient("https://s.test/mcp", transport=httpx.MockTransport(splunk),
+                                   reviewed_tools={"splunk_run_query"})}
+    reader = _prometheus(prometheus)
+    case = {"case_id": "live-m", "data_source": "live", "mcp_clients": clients, "prometheus_http": reader,
+            "live_window": REPLAY, "live_backends": ["prometheus", "splunk", "tempo"], "incident_memory": use_memory}
+    try:
+        graph = build_investigation_graph(case, provider=OfflineProvider())
+        state = graph.invoke({"case_id": "live-m", "observations": [], "tool_errors": [], "cost_inr": 0.0,
+                              "started_at": 0.0, "retry_fired": False, "repair_fired": False})
+    finally:
+        for client in clients.values():
+            client.close()
+        reader.close()
+    return [item for item in state["observations"]
+            if item.kind == "knowledge" and item.payload.get("document_type") == "incident_memory"]
+
+
+def test_live_investigation_retrieves_memory_only_when_asked(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from nidan.knowledge import memory
+
+    monkeypatch.chdir(tmp_path)
+    memory.add(memory.entry_from_run(_live_record(), service="checkoutservice", fault_type="cpu_saturation",
+                                     incident="INC-005"))
+    hits = _memory_run(True)
+    assert hits and "INC-005" in hits[0].payload["text"], "the recurring incident finds its confirmed postmortem"
+    assert not hits[0].payload["id"].startswith("mem-"), "the agent sees an opaque document id"
+    assert _memory_run(False) == [], "memory is never read unless the investigation asks for it"
+
+
+def test_memory_endpoints_confirm_list_and_forget(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from fastapi.testclient import TestClient
+
+    from nidan.api import main
+
+    monkeypatch.chdir(tmp_path)
+    runs = tmp_path / "data" / "runs"
+    runs.mkdir(parents=True)
+    (runs / ("api-" + "a" * 32 + ".json")).write_text(json.dumps(_live_record()), encoding="utf-8")
+    (runs / ("api-" + "b" * 32 + ".json")).write_text(json.dumps({"run_id": "api-" + "b" * 32}), encoding="utf-8")
+    body = {"investigation_id": "a" * 32, "service": "checkoutservice", "fault_type": "cpu_saturation"}
+    with TestClient(main.create_app()) as client:
+        assert client.get("/memory").json() == []
+        assert client.post("/memory", json={**body, "investigation_id": "c" * 32}).status_code == 404
+        assert client.post("/memory", json={**body, "investigation_id": "b" * 32}).status_code == 409, "not live"
+        assert client.post("/memory", json={**body, "fault_type": "cpu"}).status_code == 422
+        saved = client.post("/memory", json=body)
+        assert saved.status_code == 201 and saved.json()["incident"] == "INC-076", "incident from the replay run"
+        memory_id = saved.json()["memory_id"]
+        assert [item["memory_id"] for item in client.get("/memory").json()] == [memory_id]
+        assert client.delete("/memory/" + memory_id).json() == {"deleted": memory_id}
+        assert client.delete("/memory/" + memory_id).status_code == 404
+
+
+# ---------------------------------------------------------------- free-text incident reports (intake)
+
+@pytest.mark.parametrize("text,applications,services,symptoms,minutes", [
+    ("go and check cpu issue", ["online-boutique", "sock-shop", "train-ticket"], [], ["cpu"], 30),
+    ("checkout is slow since last 10 min", ["online-boutique"], ["checkoutservice"], ["latency"], 10),
+    ("the user says checkout is slow", ["online-boutique"], ["checkoutservice"], ["latency"], 30),
+    ("errors in sock-shop for the last 2 hours", ["sock-shop"], [], ["errors"], 120),
+    ("auth service is timing out", ["train-ticket"], ["ts-auth-service"], ["latency"], 30),
+    ("NullPointerException in adservice", ["online-boutique"], ["adservice"], ["errors"], 30),
+    ("there is an issue in sock-shop", ["sock-shop"], [], [], 30),
+    ("an AWS outage is slowing our checkout", ["online-boutique"], ["checkoutservice"], ["latency", "errors"], 30),
+    ("packet loss between services", ["online-boutique", "sock-shop", "train-ticket"], [], ["network"], 30),
+])
+def test_reports_are_understood(text, applications, services, symptoms, minutes) -> None:
+    from nidan.api.intake import parse_report
+
+    parsed = parse_report(text)
+    assert parsed.accepted, parsed.message
+    assert (parsed.applications, parsed.services, parsed.symptoms, parsed.minutes) == (
+        applications, services, symptoms, minutes)
+
+
+OUT = "out of context for Nidan and can't be processed. Please reach out to technical support"
+
+
+@pytest.mark.parametrize("text,reason", [
+    ("hi", "describe the incident"),
+    ("x" * 600, "under 500 characters"),
+    ("what is the weather today", OUT),
+    ("write me a poem about clouds", OUT),
+    ("Tell me about Microsoft outage", OUT),
+    ("Pulwama incident", OUT),
+    ("AWS outage", OUT),
+    ("CrowdStrike incident", OUT),
+    ("Kashmir attack news", OUT),
+    ("my phone is slow", OUT),
+    ("cpu usage of my laptop is high", OUT),
+    ("tell me a joke about servers", OUT),
+    ("there is an issue", "Please say what is wrong"),
+    ("restart checkoutservice", "never changes a system"),
+])
+def test_reports_that_are_not_incidents_are_refused_kindly(text, reason) -> None:
+    from nidan.api.intake import parse_report
+
+    parsed = parse_report(text)
+    assert not parsed.accepted and reason in parsed.message
+
+
+def test_report_notes_explain_what_was_assumed() -> None:
+    from nidan.api.intake import parse_report
+
+    parsed = parse_report("please fix the cpu issue in the last 5 minutes")
+    assert parsed.accepted and parsed.minutes == 10, "look-back is limited to 10-120 minutes"
+    assert any("will not change anything" in note for note in parsed.notes)
+    assert any("limited to 10 minutes" in note for note in parsed.notes)
+
+
+def test_scan_finds_matching_signals_and_ranks_the_strongest_first() -> None:
+    from types import SimpleNamespace
+
+    from nidan.api.intake import Scanner, families_for, parse_report
+
+    def anomaly(service: str, metric: str, z: float) -> object:
+        return SimpleNamespace(service=service, payload={"metric": metric, "onset": "2026-11-26T13:34:15Z",
+                                                         "z_score": z, "direction": "increase"})
+
+    asked = []
+
+    def detect(namespace, start, end, families):
+        asked.append((namespace, families))
+        return {"online-boutique": [anomaly("checkoutservice", "container_cpu_usage_seconds_total:rate", 25.7)],
+                "sock-shop": [anomaly("carts", "cpu", 6.0)]}.get(namespace, [])
+
+    spans = []
+    scanner = Scanner(detect=detect, error_spans=lambda namespace, start, end: spans.append(namespace) or {},
+                      replay_for=lambda namespace, start, end: "INC-076" if namespace == "online-boutique" else None)
+    candidates = scanner.scan(parse_report("go and check cpu issue"))
+    assert [c["namespace"] for c in candidates] == ["online-boutique", "sock-shop"], "train-ticket had nothing"
+    assert candidates[0]["summary"] == "CPU on checkoutservice (z 25.7)" and candidates[0]["replay"] == "INC-076"
+    assert {families for _ns, families in asked} == {families_for(["cpu"], live_metric_names())}
+    assert set(families_for(["cpu"], live_metric_names())) == {"container_cpu_usage_seconds_total", "cpu"}
+    assert spans == [], "failed spans are counted only for errors or an unspecific report"
+    scanner.scan(parse_report("there is an issue in online-boutique, sock-shop and train-ticket"))
+    assert sorted(spans) == ["online-boutique", "sock-shop", "train-ticket"]
+
+
+def test_scan_reads_only_the_reported_symptoms_metric_families() -> None:
+    server = PrometheusAPI()
+    reader = _prometheus(server)
+    tool = LiveTool("detect_anomalies", {}, case_id="scan", window=LiveWindow.from_replay(REPLAY), apm="tempo",
+                    prometheus_http=reader, metrics=("container_cpu_usage_seconds_total", "cpu"))
+    assert {item.service for item in tool()} == {"checkoutservice"}
+    assert sorted(r.url.params["query"].split("{")[0] for r in server.requests) == [
+        "container_cpu_usage_seconds_total", "cpu"]
+    with pytest.raises(ValueError, match="not replayed"):
+        LiveTool("detect_anomalies", {}, case_id="scan", metrics=("made_up_metric",))
+    reader.close()
+
+
+def test_failed_spans_are_counted_per_tempo_service() -> None:
+    server = TempoNativeMCP()
+    client = MCPClient("https://stack.grafana.net/tempo/api/mcp", transport=httpx.MockTransport(server))
+    counts = LiveTool("query_metric", {"tempo": client}, case_id="scan", window=LiveWindow.from_replay(REPLAY),
+                      apm="tempo").error_span_counts()
+    assert counts == {"checkoutservice": 10, "frontendservice": 10, "paymentservice": 10}
+    name, args = server.calls[-1]
+    assert name == "traceql-metrics-instant" and "status = error" in args["query"]
+    client.close()
+
+
+def test_intake_and_recent_endpoints(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from types import SimpleNamespace
+
+    from fastapi.testclient import TestClient
+
+    from nidan.api import main
+    from nidan.api.intake import Scanner
+
+    monkeypatch.chdir(tmp_path)
+    endpoints = {name: f"https://{name}.test/mcp" for name in ("prometheus", "splunk", "tempo")}
+    monkeypatch.setattr(main, "settings", Settings(_env_file=None, mcp_endpoints=endpoints))
+    found = SimpleNamespace(service="checkoutservice", payload={
+        "metric": "container_cpu_usage_seconds_total:rate", "onset": "2026-11-26T13:34:15Z", "z_score": 25.7,
+        "direction": "increase"})
+    monkeypatch.setattr(main, "_live_scanner", lambda: Scanner(
+        detect=lambda ns, start, end, families: [found] if ns == "online-boutique" else [],
+        error_spans=None, replay_for=lambda ns, start, end: None))
+    started = []
+    monkeypatch.setattr(main.Investigations, "start", lambda self, case: started.append(case) or {"ok": "yes"})
+    with TestClient(main.create_app()) as client:
+        refused = client.post("/intake", json={"text": "what is the weather today"}).json()
+        assert refused["accepted"] is False and refused["candidates"] == []
+        answer = client.post("/intake", json={"text": "go and check cpu issue"}).json()
+        assert answer["accepted"] and [c["namespace"] for c in answer["candidates"]] == ["online-boutique"]
+        assert answer["message"].startswith("Found 1 application(s) with CPU signals")
+        assert [c["namespace"] for c in client.get("/live/recent").json()["candidates"]] == ["online-boutique"]
+        assert client.post("/investigate/live", json={"namespace": "online-boutique", "minutes": 20, "provider":
+                                                      "offline", "report": "go and check cpu issue"}).status_code == 202
+        case = started[-1]
+        span = (datetime.fromisoformat(case["live_window"]["window_end"])
+                - datetime.fromisoformat(case["live_window"]["window_start"]))
+        assert span.total_seconds() == 20 * 60 and case["report"] == "go and check cpu issue"
+        assert client.post("/investigate/live", json={"namespace": "online-boutique", "minutes": 5}).status_code == 422
+    monkeypatch.setattr(main, "settings", Settings(_env_file=None))
+    with TestClient(main.create_app()) as client:
+        assert client.post("/intake", json={"text": "write me a poem"}).json()["accepted"] is False, "no stack needed"
+        assert client.post("/intake", json={"text": "check the cpu issue"}).status_code == 503
+
+
+# ---------------------------------------------------------------- vendor-call trail (logs and Langfuse)
+
+def test_each_real_vendor_request_is_recorded_under_the_agent_tool_that_made_it() -> None:
+    from nidan.access.registry import ToolRegistry
+
+    splunk = SplunkMCP()
+    client = MCPClient("https://splunk.test/mcp", transport=httpx.MockTransport(splunk),
+                       reviewed_tools={"splunk_run_query"}, label="splunk")
+    prometheus = PrometheusAPI()
+    reader = _prometheus(prometheus)
+    window = LiveWindow.from_replay(REPLAY)
+    tools = [LiveTool("search_logs", {"splunk": client}, case_id="live", window=window),
+             LiveTool("detect_anomalies", {}, case_id="live", window=window, apm="tempo", prometheus_http=reader,
+                      metrics=("container_cpu_usage_seconds_total", "cpu"))]
+    registry = ToolRegistry(tools, capture_tool_content=True)
+    registry.call("search_logs", service_id="app:86a1b9:prod")
+    registry.call("detect_anomalies")
+    logs, metrics = registry.audit_log
+    assert [(c["backend"], c["transport"], c["operation"]) for c in logs["vendor_calls"]] == [
+        ("splunk", "mcp", "splunk_run_query")]
+    assert logs["vendor_calls"][0]["request"]["query"] == build_spl("app:86a1b9:prod", window)
+    assert "AdService.java" in logs["vendor_calls"][0]["response"] and logs["vendor_calls"][0]["success"]
+    assert [(c["backend"], c["transport"]) for c in metrics["vendor_calls"]] == [("prometheus", "https")] * 2
+    assert all(c["operation"] == "GET /api/v1/query_range" and c["response_bytes"] > 0
+               for c in metrics["vendor_calls"])
+    assert "read-token" not in json.dumps(registry.audit_log), "credentials never enter the trail"
+
+    hidden = ToolRegistry([LiveTool("search_logs", {"splunk": client}, case_id="live", window=window)])
+    hidden.call("search_logs", service_id="app:86a1b9:prod")
+    call = hidden.audit_log[0]["vendor_calls"][0]
+    assert call["operation"] == "splunk_run_query" and not {"request", "response"} & call.keys(), (
+        "without live tool data capture only the call's shape is kept")
+    client.close()
+    reader.close()
+
+
+def test_vendor_requests_become_child_spans_of_their_tool_in_the_trace(monkeypatch: pytest.MonkeyPatch) -> None:
+    from nidan.agent import graph
+
+    monkeypatch.setattr(graph, "langfuse_configured", lambda: True)
+    recorder = graph.TraceRecorder("live-1", "0" * 32, {"incident": "INC-086"})
+    recorder.stage("triage", 1, 2, failed=False, cost_inr=0.0, tokens=0, tool_calls=1, calls=[], tools=[{
+        "tool": "search_logs", "success": True, "elapsed_ms": 5.0, "started_unix_ns": 10, "vendor_calls": [
+            {"backend": "splunk", "transport": "mcp", "operation": "splunk_run_query", "success": True,
+             "error": None, "elapsed_ms": 4.0, "started_unix_ns": 11, "response_bytes": 120,
+             "request": {"query": "search index=main"}, "response": '{"rows": 1}'},
+            {"backend": "splunk", "transport": "mcp", "operation": "splunk_run_query", "success": False,
+             "error": "MCP tools/call failed with HTTP 502", "elapsed_ms": 1.0, "started_unix_ns": 16,
+             "response_bytes": 0}]}])
+    stage, tool, ok, failed = recorder.spans
+
+    def attributes(span):
+        return {item["key"]: next(iter(item["value"].values())) for item in span["attributes"]}
+
+    assert tool["parentSpanId"] == stage["spanId"]
+    assert attributes(tool)["langfuse.observation.metadata.backends"] == "splunk"
+    assert ok["parentSpanId"] == failed["parentSpanId"] == tool["spanId"]
+    assert ok["name"] == "splunk · splunk_run_query"
+    assert attributes(ok)["langfuse.observation.input"] == '{"query": "search index=main"}'
+    assert attributes(ok)["langfuse.observation.metadata.response_bytes"] == "120", "OTLP sends ints as strings"
+    assert attributes(failed)["langfuse.observation.level"] == "WARNING"
+    assert "langfuse.observation.input" not in attributes(failed)
+
+
+def test_live_probes_read_the_splunk_ids_with_failure_lines_first_on_every_run() -> None:
+    """INC-086: adservice logs under an opaque id; probing 3 of 10 ids by a hash of the random case id
+    found its NullPointerException only on some runs."""
+    from nidan.access.registry import ToolRegistry
+    from nidan.agent.llm import OfflineProvider
+    from nidan.agent.nodes import ReasoningNodes
+    from nidan.models import Observation
+
+    class Logs:
+        name, description, read_only = "search_logs", "read logs", True
+
+        def __init__(self) -> None:
+            self.asked: list[str] = []
+
+        def __call__(self, **kwargs: object) -> list[Observation]:
+            self.asked.append(str(kwargs["service_id"]))
+            return []
+
+    def entity(app: str, signal: int, case: str) -> Observation:
+        backend_id = f"app:{app}:prod"
+        return Observation(observation_id=f"{hash((case, app)) & 0xFFFF:016x}", kind="entity", source="splunk",
+                           service="unknown", summary="id",
+                           payload={"backend_id": backend_id, "display_name": app, "signal_lines": signal})
+
+    apps = {"cartservice": 0, "paymentservice": 0, "gl-519311": 0, "gl-592638": 234, "86a1b9": 3, "gl-affea4": 0}
+    anomaly = Observation(observation_id="a1", kind="anomaly", source="prometheus", service="cartservice",
+                          summary="cpu", payload={})
+    picked = set()
+    for case in ("live-1", "live-2", "live-3"):  # a different random case id each run
+        logs = Logs()
+        nodes = ReasoningNodes(OfflineProvider(), ToolRegistry([logs]), vendor_backends=("splunk",))
+        nodes._collect_entity_evidence([anomaly, *(entity(app, signal, case) for app, signal in apps.items())])
+        picked.add(tuple(logs.asked))
+    assert picked == {("app:gl-592638:prod", "app:86a1b9:prod", "app:cartservice:prod")}, picked
+
+
+def _stub_live_graph(monkeypatch: pytest.MonkeyPatch, tools: list, provider: object,
+                     namespace: str = "online-boutique"):
+    from nidan.access import live_tools
+    from nidan.agent import graph
+
+    seen = {}
+
+    def build(case, knowledge_store=None):
+        seen["knowledge"] = knowledge_store
+        return tools
+
+    monkeypatch.setattr(live_tools, "build_live_tools", build)
+    case = {"case_id": "live-x", "data_source": "live", "live_backends": ["prometheus", "splunk", "tempo"],
+            "live_window": {"run_id": None, "namespace": namespace, "window_start": "2026-11-27T10:04:43+00:00",
+                            "window_end": "2026-11-27T10:34:43+00:00"}}
+    compiled = graph.build_investigation_graph(case, provider=provider)
+    return compiled, seen
+
+
+class _StubTool:
+    read_only = True
+    description = "stub"
+
+    def __init__(self, name: str, result=None, error: str | None = None) -> None:
+        self.name, self.result, self.error = name, result or [], error
+
+    def __call__(self, **kwargs):
+        if self.error:
+            raise ToolError(self.error)
+        return list(self.result)
+
+
+def test_an_empty_live_window_abstains_without_calling_the_model(monkeypatch: pytest.MonkeyPatch) -> None:
+    import time
+
+    class NoModel:
+        name, family = "must-not-run", "test"
+
+        def complete(self, system, user, *, cheap=False):
+            raise AssertionError("the model must not be called for an empty window")
+
+    tools = [_StubTool("detect_anomalies", error="Prometheus returned no raw samples for anomaly detection"),
+             _StubTool("get_service_topology")]
+    compiled, _ = _stub_live_graph(monkeypatch, tools, NoModel())
+    stages = []
+    for update in compiled.stream({"case_id": "live-x", "observations": [], "tool_errors": [], "cost_inr": 0.0,
+                                   "started_at": time.perf_counter(), "retry_fired": False, "repair_fired": False},
+                                  stream_mode="updates"):
+        stages.extend(update)
+        verdict = next(iter(update.values())).get("verdict")
+    assert stages == ["triage", "topology", "no_telemetry", "finalize"]
+    assert verdict.answer.startswith("No telemetry was found for online-boutique between 27 Nov 10:04 and 10:34 UTC")
+    assert "no raw samples" in verdict.answer and "abstains" in verdict.answer and verdict.cost_inr == 0.0
+
+
+def test_live_investigations_search_only_their_applications_runbooks(monkeypatch: pytest.MonkeyPatch) -> None:
+    from nidan.agent.llm import OfflineProvider
+    from nidan.knowledge.store import application_services
+
+    _, seen = _stub_live_graph(monkeypatch, [_StubTool("detect_anomalies")], OfflineProvider())
+    services = {document.get("service") for document in seen["knowledge"].corpus()}
+    assert services <= set(application_services("online-boutique")) | {None}
+    assert "adservice" in services and not any(str(s).startswith("ts-") for s in services)
+    assert application_services("not-an-app") is None
+
+
+def test_replays_leave_the_page_after_6_hours_and_stay_investigable_for_7_days(tmp_path) -> None:
+    from nidan.ingest import upload
+
+    def entry(run_id: str, end: str, complete: bool = True) -> dict:
+        return {**REPLAY, "run_id": run_id, "window_end": end, "complete": complete}
+
+    now = datetime.fromisoformat("2026-11-27T12:00:00+00:00").timestamp()
+    recent = entry("INC-079-20261127T1104", "2026-11-27T11:28:00+00:00")  # 32 min ago
+    earlier = entry("INC-086-20261127T0300", "2026-11-27T03:28:00+00:00")  # 8.5 hours ago
+    stale = entry("INC-076-20261119T1322", "2026-11-19T13:46:00+00:00")  # 8 days ago
+    playing = entry("INC-082-20261119T0911", "2026-11-19T09:35:00+00:00", complete=False)
+    _replays(tmp_path, [recent, earlier, stale, playing])
+    live = tmp_path / "data" / "live"
+
+    on_page = [e for e in (recent, earlier, stale) if not upload.replay_is_old(e, now, upload.REPLAY_SHOWN_S)]
+    assert on_page == [recent], "the Ingestion page shows the last 6 hours only"
+    assert upload.completed_replays(live, now_s=now) == [recent, earlier], "earlier windows stay investigable"
+    assert upload.prune_replays(now, live, keep={playing["run_id"]}) == [stale["run_id"]]
+    assert [e["run_id"] for e in json.loads((live / "replays.json").read_text())] == [
+        recent["run_id"], earlier["run_id"], playing["run_id"]], "a replay still playing is never archived"
+    assert json.loads((live / "replays-archive.json").read_text()) == [stale], "nothing is deleted"
+    assert upload.prune_replays(now, live, keep={playing["run_id"]}) == [], "pruning twice is a no-op"
+    assert upload.prune_replays(now, live) == [playing["run_id"]]
