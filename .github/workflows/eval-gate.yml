@@ -11,7 +11,7 @@ jobs:
       NIDAN_JUDGE_SAMPLE_RATE: "0.3"
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.11"
       - name: Install the approved stack
