@@ -61,12 +61,12 @@ var kvName = 'kv-nidan-${env}-${nameSuffix}'
 var appName = 'app-nidan-${env}-${nameSuffix}'
 var kvUri = 'https://${kvName}${environment().suffixes.keyvaultDns}/'
 
-// Built-in role definition IDs.
+// Built-in role definition IDs (public, identical in every tenant).
 var roles = {
   acrPull: '7f951dda-4ed3-4680-a7ca-43fe172d538d'
   acrPush: '8311e382-0749-4cb8-b61a-304f252e45ec'
-  keyVaultSecretsUser: '4633458b-17de-408a-b874-0445c86b69e6'
-  keyVaultSecretsOfficer: 'b86a8fe4-44ce-4948-aee5-eccb2c155cd7'
+  keyVaultSecretsUser: '4633458b-17de-408a-b874-0445c86b69e6' // gitleaks:allow (public built-in role ID)
+  keyVaultSecretsOfficer: 'b86a8fe4-44ce-4948-aee5-eccb2c155cd7' // gitleaks:allow (public built-in role ID)
   websiteContributor: 'de139f84-1756-47ae-9be6-808fbbe84772'
   storageFileDataPrivilegedContributor: '69566ab7-960f-475b-8e7c-b3118f30c6bd'
   reader: 'acdd72a7-3385-48ef-bd42-f606fba81ae7'
