@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import json
+import time
 from collections.abc import Collection, Mapping
 from typing import Any
 
 import httpx
 
+from nidan.access.registry import record_vendor_call
 from nidan.config.settings import settings
 from nidan.models import ToolError
 
@@ -22,9 +24,11 @@ class MCPClient:
         headers: Mapping[str, str] | None = None,
         transport: httpx.BaseTransport | None = None,
         reviewed_tools: Collection[str] = (),
+        label: str | None = None,
     ) -> None:
         """reviewed_tools: names callable despite missing read-only annotations (settings.mcp_reviewed_tools).
-        The caller must send them only arguments it generated and validated itself."""
+        The caller must send them only arguments it generated and validated itself.
+        label: the backend this server serves (splunk, tempo, ...), used in logs and traces."""
         url = httpx.URL(endpoint)
         if url.scheme not in {"http", "https"} or not url.host or url.userinfo:
             raise ValueError("MCP endpoint must be an HTTP URL without embedded credentials")
@@ -40,6 +44,7 @@ class MCPClient:
         self._sequence = 0
         self._tools: dict[str, dict[str, Any]] | None = None
         self._reviewed = frozenset(reviewed_tools)
+        self.label = label or str(url.host)
 
     @property
     def protocol_version(self) -> str | None:
@@ -127,10 +132,21 @@ class MCPClient:
             raise ToolError(f"MCP tool {name} has malformed argument properties")
         if schema.get("additionalProperties") is False and set(arguments) - set(properties):
             raise ToolError(f"MCP tool {name} received arguments outside its discovered schema")
-        result = self._request("tools/call", {"name": name, "arguments": dict(arguments)})
-        if result.get("isError"):
-            raise ToolError(f"MCP tool {name} reported an execution error")
-        return result
+        started_ns, started = time.time_ns(), time.perf_counter()
+        result: dict[str, Any] | None = None
+        error: str | None = None
+        try:
+            result = self._request("tools/call", {"name": name, "arguments": dict(arguments)})
+            if result.get("isError"):
+                error = f"MCP tool {name} reported an execution error"
+                raise ToolError(error)
+            return result
+        except ToolError as exc:
+            error = str(exc)
+            raise
+        finally:
+            record_vendor_call(self.label, "mcp", name, arguments, started_unix_ns=started_ns,
+                               elapsed_ms=(time.perf_counter() - started) * 1000.0, response=result, error=error)
 
     def close(self) -> None:
         """Release local connections without issuing any monitored-system operation."""

@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import json
 import time
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
+from contextvars import ContextVar
 from typing import Protocol
 
 import structlog
@@ -25,6 +27,56 @@ _TOOL_NAMES = frozenset(
 )
 _CURATED_TOOLS = frozenset(_TOOL_NAMES - {"list_entities", "get_entity_details"})
 _LOG = structlog.get_logger(__name__)
+# Vendor requests made inside the agent tool call now running on this thread (None outside one).
+_VENDOR_CALLS: ContextVar[list[dict[str, object]] | None] = ContextVar("nidan_vendor_calls", default=None)
+_RESPONSE_EXCERPT_CHARS = 4000
+
+
+def record_vendor_call(
+    backend: str,
+    transport: str,
+    operation: str,
+    request: Mapping[str, object],
+    *,
+    started_unix_ns: int,
+    elapsed_ms: float,
+    response: object = None,
+    error: str | None = None,
+) -> None:
+    """Log one request Nidan sent to a monitoring vendor and attach it to the agent tool call in progress.
+
+    Called by the transports themselves (MCPClient.call_tool and the Prometheus HTTPS reader), so every real
+    Splunk, Prometheus or Tempo request is visible: in the server log always, and in the Langfuse trace as a
+    child of the agent tool that made it. Requests are Nidan-built queries and never carry credentials
+    (those travel in headers); the response is kept only as a bounded excerpt.
+    """
+    text = "" if response is None else json.dumps(response, default=str)
+    entry: dict[str, object] = {
+        "backend": backend,
+        "transport": transport,
+        "operation": operation,
+        "success": error is None,
+        "error": error,
+        "elapsed_ms": elapsed_ms,
+        "started_unix_ns": started_unix_ns,
+        "response_bytes": len(text.encode("utf-8")),
+        "request": dict(request),
+        "response": text[:_RESPONSE_EXCERPT_CHARS] + (f"... [+{len(text) - _RESPONSE_EXCERPT_CHARS} chars]"
+                                                     if len(text) > _RESPONSE_EXCERPT_CHARS else ""),
+    }
+    _LOG.info(
+        "vendor_call",
+        backend=backend,
+        transport=transport,
+        operation=operation,
+        success=error is None,
+        elapsed_ms=round(elapsed_ms, 1),
+        response_bytes=entry["response_bytes"],
+        error=error,
+    )
+    calls = _VENDOR_CALLS.get()
+    if calls is not None:
+        calls.append(entry)
 
 
 class Tool(Protocol):
@@ -125,18 +177,22 @@ class ToolRegistry:
                 raise ToolError(f"node tool budget exhausted ({self._node}: {limit})")
             self._node_counts[self._node] = self._node_counts.get(self._node, 0) + 1
         self.call_count += 1
+        vendor_calls: list[dict[str, object]] = []
+        token = _VENDOR_CALLS.set(vendor_calls)
         try:
             observations = self._tools[name](**kwargs)
             if not isinstance(observations, list) or any(not isinstance(item, Observation) for item in observations):
                 raise TypeError("tools must return list[Observation]")
         except ToolError as exc:
-            self._record(name, started, False, str(exc), arguments=kwargs)
+            self._record(name, started, False, str(exc), arguments=kwargs, vendor_calls=vendor_calls)
             raise
         except Exception as exc:
             _LOG.exception("tool execution failed", tool=name, error_type=type(exc).__name__)
-            self._record(name, started, False, "tool execution failed", arguments=kwargs)
+            self._record(name, started, False, "tool execution failed", arguments=kwargs, vendor_calls=vendor_calls)
             raise ToolError(f"tool execution failed: {name}") from exc
-        self._record(name, started, True, None, arguments=kwargs, result=observations)
+        finally:
+            _VENDOR_CALLS.reset(token)
+        self._record(name, started, True, None, arguments=kwargs, result=observations, vendor_calls=vendor_calls)
         return observations
 
     def _record(
@@ -148,6 +204,7 @@ class ToolRegistry:
         *,
         arguments: dict[str, object] | None = None,
         result: list[Observation] | None = None,
+        vendor_calls: list[dict[str, object]] | None = None,
     ) -> None:
         elapsed_ms = (time.perf_counter() - started) * 1000.0
         # Wall-clock start, so a trace viewer can place the call on the investigation's timeline.
@@ -165,5 +222,11 @@ class ToolRegistry:
                 record["input"] = dict(arguments)
             if result is not None:
                 record["output"] = [item.model_dump(mode="json") for item in result]
+        if vendor_calls:
+            # Which vendor requests this tool made, how long each took and how much came back, always;
+            # the query sent and a response excerpt only when tool content may be captured.
+            hidden = set() if self.capture_tool_content else {"request", "response"}
+            record["vendor_calls"] = [{k: v for k, v in call.items() if k not in hidden} for call in vendor_calls]
         self.audit_log.append(record)
-        _LOG.info("tool_call", tool=name, success=success, elapsed_ms=elapsed_ms, error=error)
+        _LOG.info("tool_call", tool=name, stage=self._node, success=success, elapsed_ms=round(elapsed_ms, 1),
+                  vendor_calls=len(vendor_calls or []), error=error)

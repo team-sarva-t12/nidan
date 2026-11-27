@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import math
 import re
+import time
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -14,6 +15,7 @@ import httpx
 import pandas as pd
 
 from nidan.access.mcp import MCPClient
+from nidan.access.registry import record_vendor_call
 from nidan.access.tools import TOOL_DESCRIPTIONS, make_observation
 from nidan.config.settings import settings
 from nidan.knowledge.store import KnowledgeStore, model_document
@@ -133,16 +135,35 @@ def build_spl(service_id: str, window: LiveWindow | None = None) -> str:
     index, namespace, earliest, latest = _splunk_scope(window)
     return (
         f'index="{index}" namespace="{namespace}" service_id="{service_id}" earliest={earliest} latest={latest} '
-        f"| head {settings.live_result_limit} | fields _time _raw service_id level"
+        f"{_SPL_FAILURES_FIRST}| head {settings.live_result_limit} {_SPL_LINE_CAP}"
+        "| fields _time _raw service_id level"
     )
 
 
+# Lines that look like a failure, matched in the raw text: replayed logs often carry level=info even on a
+# stack trace, so the level field cannot be trusted to find them.
+SPLUNK_SIGNAL_PATTERN = "(?i)exception|error|traceback|panic|fatal"
+# A log read returns failure-like lines first, then the newest: in a chatty service the newest N lines can
+# all be routine, hiding the exception. Each line is cut to SPLUNK_LINE_CHARS so N long (Java) lines cannot
+# exceed the MCP response byte limit and lose the whole read (INC-082: 1000 lines came to over 2 MB).
+SPLUNK_LINE_CHARS = 1000
+_SPL_FAILURES_FIRST = (f'| eval signal=if(match(_raw, "{SPLUNK_SIGNAL_PATTERN}"), 1, 0) '
+                       "| sort 0 -signal -_time ")
+_SPL_LINE_CAP = f"| eval _raw=substr(_raw, 1, {SPLUNK_LINE_CHARS}) "
+
+
 def build_splunk_listing(window: LiveWindow | None = None) -> str:
-    """List the Splunk ids that logged in scope: Splunk's own view of its entities, counted from the index."""
+    """List the Splunk ids that logged in scope, with how many of their lines look like failures.
+
+    Splunk's own view of its entities, counted from the index. signal_lines lets the agent read the logs of
+    the ids most likely to hold an exception first, instead of an arbitrary few of them (ids are opaque, so
+    their names cannot tell which service is failing).
+    """
     index, namespace, earliest, latest = _splunk_scope(window)
     return (
-        f'| tstats count where index="{index}" namespace="{namespace}" earliest={earliest} latest={latest} '
-        "by service_id"
+        f'index="{index}" namespace="{namespace}" earliest={earliest} latest={latest} '
+        f'| eval signal=if(match(_raw, "{SPLUNK_SIGNAL_PATTERN}"), 1, 0) '
+        "| stats count, sum(signal) as signal_lines by service_id"
     )
 
 
@@ -150,9 +171,14 @@ _SPL_TIME = r"earliest=(?:-(\d+)m|(\d{10})) latest=(?:(now)|(\d{10}))"
 _SPL_READS = (
     re.compile(
         rf'index="{_TOKEN}" namespace="{_TOKEN}" service_id="{_NAMESPACE["splunk"]}" {_SPL_TIME} '
-        r"\| head (\d+) \| fields _time _raw service_id level"
+        + re.escape(_SPL_FAILURES_FIRST) + r"\| head (\d+) " + re.escape(_SPL_LINE_CAP)
+        + r"\| fields _time _raw service_id level"
     ),
-    re.compile(rf'\| tstats count where index="{_TOKEN}" namespace="{_TOKEN}" {_SPL_TIME} by service_id'),
+    re.compile(
+        rf'index="{_TOKEN}" namespace="{_TOKEN}" {_SPL_TIME} '
+        + re.escape(f'| eval signal=if(match(_raw, "{SPLUNK_SIGNAL_PATTERN}"), 1, 0) ')
+        + re.escape("| stats count, sum(signal) as signal_lines by service_id")
+    ),
 )
 
 
@@ -208,9 +234,20 @@ def validate_dql(query: str) -> None:
         raise ToolError("DQL must be a source-scoped, time-bounded, capped read")
 
 
-def build_prometheus_selector(namespace: str | None = None) -> str:
-    """The one series selector live tools read: the configured metric in one application (namespace)."""
-    metric = _safe_token(settings.live_metric)
+def live_metric_names() -> tuple[str, ...]:
+    """Every metric family the replay sends (nidan.ingest.records.METRIC_FAMILIES), as Prometheus names.
+
+    Live triage reads all of them, as the offline benchmark reads all of a case's metrics: CPU alone finds
+    only CPU faults, while memory, disk I/O, network, latency and error families reveal the others.
+    """
+    from nidan.ingest.records import METRIC_FAMILIES, metric_name  # the replay's allow-list is the source
+
+    return tuple(sorted({metric_name(family) for family in METRIC_FAMILIES}))
+
+
+def build_prometheus_selector(namespace: str | None = None, metric: str | None = None) -> str:
+    """One metric in one application (namespace): the configured live_metric unless another is named."""
+    metric = _safe_token(metric or settings.live_metric)
     if not re.fullmatch(r"[a-zA-Z_:][a-zA-Z0-9_:]*", metric):
         raise ToolError("Prometheus metric must be a metric identifier")
     return f'{metric}{{namespace="{_safe_token(namespace or settings.live_scope)}"}}'
@@ -224,10 +261,12 @@ def build_promql(namespace: str | None = None) -> str:
 def validate_promql(query: str, namespace: str | None = None) -> None:
     """Reject arbitrary selectors, functions and unbounded scans at the execution boundary.
 
-    Either the raw [Nm] read (a generic MCP server returns those samples), or the bare selector that
-    mcp-grafana's query_prometheus evaluates as a range query over explicit start and end times.
+    Either the raw [Nm] read (a generic MCP server returns those samples), or a bare selector for the
+    configured metric or a replayed family, which the range readers evaluate over explicit start and end.
     """
-    if query not in {build_promql(namespace), build_prometheus_selector(namespace)}:
+    allowed = {build_promql(namespace), build_prometheus_selector(namespace)}
+    allowed.update(build_prometheus_selector(namespace, metric) for metric in live_metric_names())
+    if query not in allowed:
         raise ToolError("PromQL must match the configured bounded metric selector")
 
 
@@ -303,6 +342,21 @@ class PrometheusHTTP:
         self._client.close()
 
     def _get(self, path: str, params: Mapping[str, str]) -> dict[str, Any]:
+        """One logged GET: the path and Nidan-built parameters are recorded, never the URL's host or token."""
+        started_ns, started = time.time_ns(), time.perf_counter()
+        reply: dict[str, Any] | None = None
+        error: str | None = None
+        try:
+            reply = self._fetch(path, params)
+            return reply
+        except ToolError as exc:
+            error = str(exc)
+            raise
+        finally:
+            record_vendor_call("prometheus", "https", f"GET {path}", params, started_unix_ns=started_ns,
+                               elapsed_ms=(time.perf_counter() - started) * 1000.0, response=reply, error=error)
+
+    def _fetch(self, path: str, params: Mapping[str, str]) -> dict[str, Any]:
         try:
             with self._client.stream("GET", path, params=params) as response:
                 if response.status_code in {401, 403}:
@@ -340,6 +394,7 @@ class LiveTool:
         window: LiveWindow | None = None,
         apm: str = "dynatrace",
         prometheus_http: PrometheusHTTP | None = None,
+        metrics: tuple[str, ...] | None = None,
     ) -> None:
         """apm: the vendor that serves service details, service metrics and the call graph in its own ids:
         'dynatrace', or 'tempo' on the Prometheus + Tempo + Splunk stack (where Tempo takes Dynatrace's role)."""
@@ -355,6 +410,12 @@ class LiveTool:
         self._window = window
         self._apm = apm
         self._prometheus_http = prometheus_http
+        # metrics: a subset of live_metric_names() (the incident-report scan reads only the families matching a
+        # reported symptom, e.g. the CPU families for "check the cpu issue"); None reads every family.
+        unknown = set(metrics or ()) - set(live_metric_names())
+        if unknown:
+            raise ValueError(f"not replayed metric families: {sorted(unknown)}")
+        self._metrics = tuple(metrics) if metrics else None
 
     def __call__(self, **kwargs: object) -> list[Observation]:
         if self.name == "search_knowledge":
@@ -367,23 +428,27 @@ class LiveTool:
             ]
         if self.name == "detect_anomalies":
             namespace, start, end = self._scope()
-            if self._prometheus_http is not None and self._resolve("prometheus", "query") is None:
-                # No Prometheus MCP server configured: the same range query over Grafana Cloud's HTTPS query API.
-                expr = build_prometheus_selector(namespace)
-                validate_promql(expr, namespace)
-                first, last = _rfc3339(start), _rfc3339(end, round_up=True)
-                reply = self._prometheus_http.query_range(expr, first, last, _PROMETHEUS_STEP_S)
-                query = f"{expr} from {first} to {last} step {_PROMETHEUS_STEP_S}s"
-                records = _records({"structuredContent": reply}, "prometheus")
-            elif self._resolve("prometheus", "query") == "query_prometheus":
-                # mcp-grafana: a range query over the window at the replay's scrape step returns the raw samples.
-                expr = build_prometheus_selector(namespace)
-                validate_promql(expr, namespace)
-                vendor = {"datasourceUid": settings.live_prometheus_datasource_uid, "expr": expr,
-                          "queryType": "range", "startTime": _rfc3339(start),
-                          "endTime": _rfc3339(end, round_up=True), "stepSeconds": _PROMETHEUS_STEP_S}
-                query = f"{expr} from {vendor['startTime']} to {vendor['endTime']} step {_PROMETHEUS_STEP_S}s"
-                records = self._read("prometheus", "query", {"query": expr}, {"query_prometheus": vendor})
+            first, last = _rfc3339(start), _rfc3339(end, round_up=True)
+            vendor_tool = self._resolve("prometheus", "query")
+            if (self._prometheus_http is not None and vendor_tool is None) or vendor_tool == "query_prometheus":
+                # A range query per replayed metric family over the window, at the replay's scrape step. One query
+                # per family keeps each reply small (a large application has ~70 services x 23 families).
+                records = []
+                families = self._metrics or live_metric_names()
+                for metric in families:
+                    expr = build_prometheus_selector(namespace, metric)
+                    validate_promql(expr, namespace)
+                    if vendor_tool == "query_prometheus":  # mcp-grafana
+                        vendor = {"datasourceUid": settings.live_prometheus_datasource_uid, "expr": expr,
+                                  "queryType": "range", "startTime": first, "endTime": last,
+                                  "stepSeconds": _PROMETHEUS_STEP_S}
+                        records.extend(self._read("prometheus", "query", {"query": expr},
+                                                  {"query_prometheus": vendor}))
+                    else:  # Grafana Cloud's HTTPS query API
+                        reply = self._prometheus_http.query_range(expr, first, last, _PROMETHEUS_STEP_S)
+                        records.extend(_records({"structuredContent": reply}, "prometheus"))
+                query = (f'{{namespace="{namespace}"}} for {len(families)} replayed metric families '
+                         f"from {first} to {last} step {_PROMETHEUS_STEP_S}s")
             else:
                 if self._window is not None:
                     raise ToolError("a replay window needs a Prometheus MCP tool that takes start and end times "
@@ -436,7 +501,9 @@ class LiveTool:
                     # What Splunk itself shows: the app name inside app:<name>:<env>, readable or not
                     # (an opaque 'a1b2c3' or alias 'gl-...' is not a service name). The observation's service
                     # stays unknown: only reconciliation may say which service an id is.
-                    listing.append({"backend_id": backend_id, "display_name": backend_id.split(":")[1]})
+                    listing.append({"backend_id": backend_id, "display_name": backend_id.split(":")[1],
+                                    "log_lines": _count(row.get("count")),
+                                    "signal_lines": _count(row.get("signal_lines"))})
                 return [self._obs("entity", "splunk", "unknown", row, query) for row in listing]
             vendor_listing = self._resolve(backend, "list_entities")
             if backend == "prometheus" and (vendor_listing == "list_prometheus_label_values" or (
@@ -600,6 +667,18 @@ class LiveTool:
             return _tempo_grouped(reply, attribute), f"{query} from {window['start']} to {window['end']}"
         reply = self._grafana("tempo", operation, {"name": attribute, "filter-query": selector, **window})
         return _tempo_values(reply), f"label_values({selector}, {attribute})"
+
+    def error_span_counts(self) -> dict[str, int]:
+        """Failed spans per Tempo service over the window (TraceQL count_over_time of status = error spans).
+
+        Used by the incident-report scan: code faults show here (failing calls), not in resource metrics."""
+        namespace, window = self._tempo_range()
+        query = f"{build_traceql(namespace, errors=True)} | count_over_time() by (resource.service.name)"
+        if self._resolve("tempo", "counts") is not None:  # Grafana Cloud Traces' own MCP server
+            reply = self._grafana("tempo", "counts", {"query": query, **window})
+        else:  # mcp-grafana
+            reply = self._grafana("tempo", "query", {"query": query, "type": "instant", **window})
+        return _tempo_grouped_counts(reply, "resource.service.name")
 
     def _tempo_metrics(self, service: str) -> list[Observation]:
         """Trace-derived service metrics (TraceQL metrics): Tempo's stand-in for Dynatrace's service metrics."""
@@ -787,6 +866,22 @@ def _tempo_grouped(reply: object, attribute: str) -> list[str]:
     return list(dict.fromkeys(values))
 
 
+def _tempo_grouped_counts(reply: object, attribute: str) -> dict[str, int]:
+    """{attribute value: count} from a TraceQL metrics instant reply grouped by that attribute."""
+    series = reply.get("series") if isinstance(reply, dict) else None
+    counts: dict[str, int] = {}
+    for item in series if isinstance(series, list) else []:
+        labels = item.get("labels") if isinstance(item, dict) else None
+        pairs = labels.items() if isinstance(labels, dict) else (
+            (row.get("key"), row.get("value")) for row in labels or [] if isinstance(row, dict))
+        name = next((value.get("stringValue") if isinstance(value, dict) else value
+                     for key, value in pairs if key == attribute), None)
+        value = item.get("value") if isinstance(item, dict) else None
+        if isinstance(name, str) and name and isinstance(value, (int, float)) and math.isfinite(value) and value > 0:
+            counts[_identifier("tempo", name)] = counts.get(name, 0) + int(value)
+    return counts
+
+
 def _trace_edges(trace: object) -> list[tuple[str, str]]:
     """(caller, callee) service pairs in one trace reply: a span whose parent is another service's.
 
@@ -822,6 +917,14 @@ def _identifier(backend: str, value: object) -> str:
     if not isinstance(value, str) or not re.fullmatch(_NAMESPACE[backend], value):
         raise ToolError(f"Expected {backend} namespace; use list_entities for {backend}")
     return value
+
+
+def _count(value: object) -> int:
+    """A Splunk stats count (returned as text, or absent when nothing matched) as a non-negative int."""
+    try:
+        return max(0, int(float(str(value))))
+    except (TypeError, ValueError, OverflowError):
+        return 0
 
 
 def _safe_token(value: str) -> str:

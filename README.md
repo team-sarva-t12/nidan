@@ -88,7 +88,15 @@ cost. Tests never read `.env` and never call a model.
 Set `NIDAN_LANGFUSE_ENDPOINT`, `NIDAN_LANGFUSE_PUBLIC_KEY` and `NIDAN_LANGFUSE_SECRET_KEY` in `.env` and every
 investigation is sent to Langfuse as one trace: the case at the root, one span per graph stage, and under each stage
 its LLM calls (model, tokens, cost in USD) and tool calls. Each evaluation run is one Langfuse session named after
-`--name`, tagged with the run name, data source and provider, and carrying the arm's settings as metadata.
+`--name`, tagged with the run name, data source and provider, and carrying the arm's settings as metadata. A trace is
+named `<incident> | <HH:MM> IST | <DD-MM-YYYY>` (the application when no replay matches, the case id for local cases);
+the case id stays in the trace metadata.
+
+On a live investigation every request Nidan actually sends to a vendor appears as a child span of the agent tool that
+made it, named `<backend> · <operation>`: for example `splunk · splunk_run_query`, `tempo · traceql-search` or
+`prometheus · GET /api/v1/query_range`. Each carries its transport (MCP or HTTPS), duration, response size and success
+or error; the query sent and a response excerpt are added when live tool data capture is on (below). The server console
+logs the same as `vendor_call` lines, next to one `tool_call` line per agent tool call.
 
 By default no prompt, reply, or tool input/output content is sent. `NIDAN_LANGFUSE_CAPTURE_CONTENT=truncated` or `full`
 controls LLM prompt/reply capture. Separately, `NIDAN_LANGFUSE_CAPTURE_LIVE_TOOL_DATA=true` opts live investigations
@@ -252,10 +260,48 @@ Everything else is done from the page:
   replay shows its timeline and **per-tool progress in %** (Prometheus, Tempo, Splunk), *Stop* / *Resume* (within about
   2 hours), *Verify* (reads Prometheus back), and buttons that hand it to the Investigation tab. Replays run inside the
   server; closing the server stops them where they are. Ingestion actions are accepted only from this computer.
-- **Investigation tab.** *Live backends* with a **live target**: an application's last `NIDAN_LIVE_WINDOW_MINUTES`
-  up to now (as a real alert; run it after the fault time while the replay plays), or a completed replay's whole
-  window. Whatever was chosen on the Ingestion tab is pre-selected. The **reasoning model** is chosen per run:
-  *Offline · rule-based (free)* or *Hosted · model set in .env (paid)*, which asks for confirmation.
+  The list shows recent ingestion only: replays whose window ended in the last 6 hours. A completed replay stays
+  investigable for 7 days under the Live target's *Earlier replay windows* (its data is still in Prometheus, Tempo
+  and Splunk, so no re-ingestion is needed); after that it moves to `data/live/replays-archive.json` (nothing is
+  deleted) and is re-run instead.
+- **Investigation tab.** *Live backends* (the default source) with a **live target**: an application's last
+  `NIDAN_LIVE_WINDOW_MINUTES` up to now (as a real alert; run it after the fault time while the replay plays), or a
+  completed replay's whole window (newest first). Whatever was chosen on the Ingestion tab is pre-selected; the last
+  target you picked is remembered in this browser across reloads and restarts. With nothing chosen, the default is a
+  detected incident, else the newest completed replay window, else "Live now". The **reasoning model** is chosen per
+  run: *Offline · rule-based (free)*, the default, or *Hosted · model set in .env (paid)*.
+- **Empty windows stop early.** If a live window holds no telemetry at all (Prometheus returns no samples and Tempo no
+  traces), the investigation abstains at once with *"No telemetry was found for … between … UTC"* and never calls the
+  model, so nothing is spent. Live investigations search only the investigated application's runbooks (plus incident
+  memory).
+- **Abstentions show their lead.** When the leading candidate's confidence is below `NIDAN_ABSTENTION_THRESHOLD`
+  (0.45), the published diagnosis abstains; the page then also shows that candidate and the others with their
+  confidence, marked "Not published", and labels any remediation as being for the tentative candidate only.
+- **Splunk log reads** return failure-like lines (exception, error, traceback, panic, fatal) before routine ones and
+  cut each line to 1,000 characters, so a chatty service's read fits the MCP response limit and keeps its exceptions.
+- **Answer key.** *Show answer key* on the catalog adds each incident's category (Infrastructure · CPU / Memory /
+  Disk, Network · Delay / Packet loss, Code · Broken method / Exception / Startup failure) and a one-line
+  description. Off by default so live tests stay blind; it is read from the private catalog and never reaches a
+  tool or the agent.
+- **Incident memory.** After a live investigation, *Confirm root cause* stores a short postmortem (confirmed service
+  and fault, observed symptoms, log signatures, remediation) in `data/memory/` (git-ignored). Live investigations with
+  *Use confirmed past incidents* ticked retrieve these postmortems beside the runbooks, so a recurring incident finds
+  its earlier confirmed one ("Similar past incident retrieved" in the diagnosis). Nothing is stored without
+  confirmation; fixture and benchmark runs never read memory. Entries can be deleted from the page.
+- **Report an incident** (Investigation tab, top). Describe the problem in your own words, e.g. *"go and check the CPU
+  issue"*, *"checkout is slow"*, *"errors in sock-shop for the last 20 minutes"*. Nidan reads the symptoms (CPU, memory,
+  disk, latency, network, errors, traffic), any application or service named, and a time window (10-120 min), then
+  scans each application's live telemetry for matching anomalies (failed Tempo spans for errors) and investigates the
+  strongest match; other matches are offered. Text about anything else (other companies' outages, news and world
+  events, personal devices, chit-chat, or mostly unfamiliar words such as "Pulwama incident") gets *"This request is
+  out of context for Nidan and can't be processed. Please reach out to technical support."* unless it names one of our
+  applications or services; a vague report ("there is an issue") is asked what and where; a change request
+  ("restart X") is refused, since Nidan never changes a system. The report only routes the investigation: it is saved in
+  the run record but never sent to the reasoning model. `POST /intake` does the same from the API.
+- **Detected in the last 30 min.** The Live target list starts with applications showing incident signals now
+  (`GET /live/recent`); *↻ Scan for incidents now* refreshes it.
+- **Live metrics.** Live triage reads every replayed metric family (CPU, memory, disk I/O, network, latency, errors),
+  one Prometheus query per family, so non-CPU faults can be found live.
 
 API endpoints: `/health`, `/cases`, `POST /investigate`, `POST /investigate/live` (`run_id` or `namespace`, plus
 `provider`), `GET /replays`, `/ingest/incidents`, `POST /ingest/catalog`, `/ingest/preview/{incident}`,

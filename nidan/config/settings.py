@@ -89,7 +89,7 @@ class Settings(BaseSettings):
     data_source: Literal["fixtures", "rcaeval", "live"] = "fixtures"
     knowledge_backend: Literal["memory", "qdrant"] = "memory"
     cache_enabled: bool = True
-    prompt_version: str = "p4-v1"
+    prompt_version: str = "p4-v2"
     # How observations are shown to a model. Full payloads always stay in state for verification and
     # scoring; compaction only shortens what a prompt carries (benchmark prompts were ~75k tokens each).
     prompt_compact: bool = True

@@ -19,7 +19,7 @@ import json
 import ssl
 import threading
 import time
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterator, Mapping
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -36,6 +36,14 @@ from nidan.ingest.schedule import GAP_NS, LIVE_DIR, NS_PER_S, CaseSlot, iso
 TOOLS = ("prometheus", "tempo", "splunk")
 RUNS_DIR = LIVE_DIR / "runs"
 REPLAYS_FILE = LIVE_DIR / "replays.json"
+REPLAYS_ARCHIVE_FILE = LIVE_DIR / "replays-archive.json"
+# The Ingestion page lists replays whose window ended within REPLAY_SHOWN_S (recent ingestion). A completed
+# replay stays investigable for REPLAY_KEPT_S: its data is still in the tools (Grafana Cloud and Splunk keep
+# it for longer), so it can be re-investigated without re-ingesting. Older entries move to the archive.
+REPLAY_SHOWN_S = 6 * 60 * 60
+REPLAY_KEPT_S = 7 * 24 * 60 * 60
+_now = time.time  # wall clock for replay ages (a test seam)
+_REPLAYS_LOCK = threading.RLock()  # replays.json is read-modified-written by replay threads and the page
 SPLUNK_USAGE_FILE = LIVE_DIR / "splunk_usage.json"
 SPLUNK_CERT_FILE = LIVE_DIR / "splunk_hec_cert.pem"
 METRIC_STEP_S = 15  # one Prometheus scrape interval
@@ -368,20 +376,22 @@ class Run:
     def save(self) -> None:
         _write(self.runs_dir / f"{self.run_id}.json", {"run_id": self.run_id, "slot": asdict(self.slot),
                                                        "splunk_ids": self.splunk_ids})
-        replays = [entry for entry in _read(self.live_dir / REPLAYS_FILE.name, [])
-                   if entry["run_id"] != self.run_id]
-        replays.append({"run_id": self.run_id, "incident": self.slot.incident, "namespace": self.slot.namespace,
-                        "window_start": iso(self.slot.slot_start_ns), "window_end": iso(self.slot.slot_end_ns),
-                        "signals": self.slot.signals, "complete": False})
-        _write(self.live_dir / REPLAYS_FILE.name, replays)
+        with _REPLAYS_LOCK:
+            replays = [entry for entry in _read(self.live_dir / REPLAYS_FILE.name, [])
+                       if entry["run_id"] != self.run_id]
+            replays.append({"run_id": self.run_id, "incident": self.slot.incident, "namespace": self.slot.namespace,
+                            "window_start": iso(self.slot.slot_start_ns), "window_end": iso(self.slot.slot_end_ns),
+                            "signals": self.slot.signals, "complete": False})
+            _write(self.live_dir / REPLAYS_FILE.name, replays)
 
     def mark_complete(self) -> None:
         """Flag the replay as whole in the agent-safe list, so a stopped, partial one is never mistaken for it."""
-        replays = _read(self.live_dir / REPLAYS_FILE.name, [])
-        for entry in replays:
-            if entry["run_id"] == self.run_id:
-                entry["complete"] = True
-        _write(self.live_dir / REPLAYS_FILE.name, replays)
+        with _REPLAYS_LOCK:
+            replays = _read(self.live_dir / REPLAYS_FILE.name, [])
+            for entry in replays:
+                if entry["run_id"] == self.run_id:
+                    entry["complete"] = True
+            _write(self.live_dir / REPLAYS_FILE.name, replays)
 
     @classmethod
     def load(cls, run_id: str, live_dir: Path = LIVE_DIR) -> Run:
@@ -391,13 +401,43 @@ class Run:
         return cls(run_id, CaseSlot(**record["slot"]), record["splunk_ids"], live_dir)
 
 
-def completed_replays(live_dir: Path = LIVE_DIR) -> list[dict[str, object]]:
-    """Replays that reached every tool in full, newest first: the only ones worth investigating.
+def replay_is_old(entry: Mapping[str, object], now_s: float, limit_s: float = REPLAY_KEPT_S) -> bool:
+    """True once a replay's window ended more than limit_s ago (default: no longer investigable)."""
+    try:
+        end = datetime.fromisoformat(str(entry["window_end"])).timestamp()
+    except (KeyError, ValueError):
+        return False
+    return now_s - end > limit_s
+
+
+def prune_replays(now_s: float, live_dir: Path = LIVE_DIR, keep: Collection[str] = ()) -> list[str]:
+    """Move replays older than REPLAY_KEPT_S from replays.json to replays-archive.json; return their run ids.
+
+    Past that age a replay is no longer offered for investigation; re-run it instead. Nothing is deleted: the
+    archive keeps the entries (and runs/ the run files), so saved investigation records still resolve.
+    keep: run ids never pruned (replays still playing in this server).
+    """
+    with _REPLAYS_LOCK:
+        entries = _read(live_dir / REPLAYS_FILE.name, [])
+        old = [entry for entry in entries if entry["run_id"] not in keep and replay_is_old(entry, now_s)]
+        if not old:
+            return []
+        archive = live_dir / REPLAYS_ARCHIVE_FILE.name
+        _write(archive, [*_read(archive, []), *old])
+        removed = {entry["run_id"] for entry in old}
+        _write(live_dir / REPLAYS_FILE.name, [entry for entry in entries if entry["run_id"] not in removed])
+    return sorted(removed)
+
+
+def completed_replays(live_dir: Path = LIVE_DIR, now_s: float | None = None) -> list[dict[str, object]]:
+    """Replays that reached every tool in full and ended within REPLAY_KEPT_S, newest first: investigable.
 
     Reads the agent-safe replays.json only (incident number, application, window, signals), never the
     private run files, so nothing here names the case.
     """
-    entries = [entry for entry in _read(live_dir / REPLAYS_FILE.name, []) if entry.get("complete") is True]
+    now = _now() if now_s is None else now_s
+    entries = [entry for entry in _read(live_dir / REPLAYS_FILE.name, [])
+               if entry.get("complete") is True and not replay_is_old(entry, now)]
     return sorted(entries, key=lambda entry: str(entry["window_start"]), reverse=True)
 
 

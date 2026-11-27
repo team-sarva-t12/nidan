@@ -151,6 +151,15 @@ _BENCHMARK_SERVICES: dict[str, tuple[str, ...]] = {
         "ts-voucher-service",
     ),
 }
+_APPLICATION_CODES = {"online-boutique": "OB", "sock-shop": "SS", "train-ticket": "TT"}
+
+
+def application_services(namespace: object) -> tuple[str, ...] | None:
+    """The services of one benchmark application (live namespace), or None for an unknown namespace."""
+    code = _APPLICATION_CODES.get(str(namespace))
+    return _BENCHMARK_SERVICES[code] if code else None
+
+
 _EXTRA_FAULTS = {
     "disk_pressure": (
         "disk IO contention and slow storage requests",
@@ -181,6 +190,13 @@ _FAULT_ALIASES = {
     "loss": "packet_loss",
     "socket": "socket_failure",
 }
+
+
+def fault_action_class(fault: str) -> str:
+    """The runbook action class for a fault class (rollback_configuration for anything unknown)."""
+    if fault in _FAULTS:
+        return str(_FAULTS[fault]["action_class"])
+    return _EXTRA_FAULTS[fault][2] if fault in _EXTRA_FAULTS else "rollback_configuration"
 
 
 def canonical_fault(label: str) -> str:
