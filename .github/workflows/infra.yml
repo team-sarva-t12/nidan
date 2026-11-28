@@ -1,7 +1,10 @@
 name: Infrastructure
 # Pull requests that touch infra/: compile and lint the Bicep (no Azure access).
-# Run by hand on main: preview the changes with what-if (environment "infrastructure-preview", no approval),
-# then apply them after approval in the "infrastructure" environment.
+# Run by hand on main. mode "preview" (the default) only shows what would change (what-if) and changes nothing;
+# read it, then run again with mode "apply" to make the changes (the apply run shows the same preview first).
+# The organisation is on GitHub Free, where private repositories have no required reviewers, so the deliberate
+# second run takes the place of an approval. Environments infrastructure-preview and infrastructure are limited
+# to the main branch and give each job its own Azure sign-in (OIDC subject).
 #
 # Repository variables: AZURE_INFRA_CLIENT_ID (gh-nidan-infra), AZURE_TENANT_ID, AZURE_SUBSCRIPTION_ID,
 # RESOURCE_GROUP, DEPLOY_PRINCIPAL_ID (gh-nidan-deploy's service principal object id), OWNER_PRINCIPAL_ID,
@@ -12,6 +15,12 @@ on:
     branches: [main]
     paths: ["infra/**", ".github/workflows/infra.yml"]
   workflow_dispatch:
+    inputs:
+      mode:
+        description: "preview: show what would change (changes nothing); apply: make the changes"
+        type: choice
+        options: [preview, apply]
+        default: preview
 
 permissions:
   contents: read
@@ -79,6 +88,7 @@ jobs:
 
   apply:
     needs: preview
+    if: ${{ inputs.mode == 'apply' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     environment: infrastructure

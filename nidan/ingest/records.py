@@ -38,6 +38,10 @@ METRIC_FAMILIES = frozenset(
         "container-memory-usage-bytes",
         "container-memory-working-set-bytes",
         "container-memory-failures-total",
+        # Page cache vs process memory: disk writes fill the page cache, which container-memory-usage-bytes
+        # also counts, so without these two a disk fault reads as a memory leak (INC-077: cache x28000, rss x1.1).
+        "container-memory-cache",
+        "container-memory-rss",
         "container-network-receive-bytes-total",
         "container-network-transmit-bytes-total",
         "container-network-receive-packets-dropped-total",

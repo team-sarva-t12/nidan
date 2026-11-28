@@ -582,13 +582,33 @@ def create_app() -> FastAPI:
         if not parsed.accepted:
             return {**parsed.view(), "candidates": []}
         _require_live_stack()
-        candidates = _live_scanner().scan(parsed)
+        scanner = _live_scanner()
+        candidates, problems = scanner.scan_with_problems(parsed)
         symptoms = " and ".join(parsed.view()["symptom_labels"]) or "any"
-        message = (f"Found {len(candidates)} application(s) with {symptoms} signals in the last {parsed.minutes} "
-                   "minutes." if candidates else
-                   f"No {symptoms} signals in the last {parsed.minutes} minutes in "
-                   f"{', '.join(parsed.applications)}: nothing to investigate right now.")
-        return {**parsed.view(), "message": message, "candidates": candidates}
+        other_signals: list[dict[str, Any]] = []
+        if candidates:
+            message = (f"Found {len(candidates)} application(s) with {symptoms} signals in the last "
+                       f"{parsed.minutes} minutes.")
+        elif problems:  # a connection or query failure must not read as a quiet system
+            message = (f"Could not check every application, so no incident can be ruled out. "
+                       f"Telemetry that could not be read: {'; '.join(problems)}.")
+        else:
+            message = (f"No {symptoms} signals in the last {parsed.minutes} minutes in "
+                       f"{', '.join(parsed.applications)}.")
+            if parsed.symptoms:  # the reporter may have named the wrong symptom: look at every metric family
+                every = Intake(True, applications=parsed.applications, services=parsed.services,
+                               minutes=parsed.minutes)
+                other_signals, _ = scanner.scan_with_problems(every)
+            if other_signals:
+                found = "; ".join(f"{item['namespace']}: {item['summary']}" for item in other_signals[:3])
+                message += (f" Other signals were found ({found}). To investigate them, report the problem "
+                            "without naming a symptom, or name that symptom.")
+            else:
+                message += " Nothing to investigate right now."
+        if candidates and problems:
+            message += f" Not checked: {'; '.join(problems)}."
+        return {**parsed.view(), "message": message, "candidates": candidates, "problems": problems,
+                "other_signals": other_signals}
 
     @app.get("/live/recent")
     def live_recent(minutes: int | None = Query(default=None, ge=10, le=120)) -> dict[str, object]:
@@ -602,7 +622,9 @@ def create_app() -> FastAPI:
 
     @app.get("/memory")
     def memory_list() -> object:
-        return memory.load()
+        """Every entry; 'retrievable' is False for one from an offline run (kept only so it can be deleted)."""
+        return [{**item, "retrievable": memory.hosted_provider(memory.entry_provider(item, memory.RUNS_DIR))}
+                for item in memory.load()]
 
     @app.post("/memory", status_code=201, dependencies=[Depends(_operator_only)])
     def memory_confirm(body: MemoryRequest) -> object:
@@ -612,6 +634,9 @@ def create_app() -> FastAPI:
         record = json.loads(path.read_text(encoding="utf-8"))
         if not record.get("live_window"):
             raise HTTPException(409, "Only live investigations of a replay window or an application can be remembered")
+        if not memory.hosted_provider(record.get("provider")):
+            raise HTTPException(409, "Only investigations by the hosted model can be remembered: offline "
+                                     "rule-based runs are a free baseline, not a diagnosis to learn from")
         entry = memory.entry_from_run(record, service=body.service, fault_type=body.fault_type, note=body.note,
                                       incident=_incident_for(record["live_window"]))
         return memory.add(entry)

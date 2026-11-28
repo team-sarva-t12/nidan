@@ -1,7 +1,8 @@
 name: Deploy
-# Every merge to main: CI -> build and push nidan:<commit> to ACR -> wait for approval in the "production"
-# environment -> switch the Web App to the new image -> confirm /health reports the new commit -> on failure,
-# switch back to the previous image. Run it by hand with image_tag to redeploy (roll back to) an earlier commit's
+# Every merge to main: CI -> build and push nidan:<commit> to ACR -> switch the Web App to the new image ->
+# confirm /health reports the new commit -> on failure, switch back to the previous image. The organisation is on
+# GitHub Free (no required reviewers on private repositories), so merging to main is the approval; the
+# "production" environment limits deployments to main and gives the job its Azure sign-in (OIDC subject). Run it by hand with image_tag to redeploy (roll back to) an earlier commit's
 # image without building. A deployment restarts the container: playing replays stop (resume them from the
 # Ingestion tab) and running investigations are lost. Until App Service sign-in is on, the app itself refuses
 # every request except /health (see _principal in nidan/api/main.py), so deploying early exposes nothing.
