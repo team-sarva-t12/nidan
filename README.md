@@ -2,10 +2,12 @@
 
 Agentic root cause analysis across siloed enterprise observability tools. Capstone project, Team SARVA (T-12).
 
-Incidents get investigated across vendor tools that share no schema and no entity identifiers: Splunk logs, Dynatrace
-APM, Prometheus metrics, a user-experience tool. Nidan's agent reasons over observations it gathers through read-only
-tools, one vendor namespace per tool. It reconciles identifiers across vendors from evidence. Deterministic code
-checks detection, citations, identity links and proposed remediations.
+Incidents get investigated across vendor tools that share no schema and no entity identifiers. Live, Nidan reads
+Prometheus metrics, Tempo traces and Splunk logs (Grafana Cloud and Splunk Cloud), where the same service carries a
+different name in each tool. Nidan's agent reasons over observations it gathers through read-only tools, one vendor
+namespace per tool. It reconciles identifiers across vendors from evidence. Deterministic code checks detection,
+citations, identity links and proposed remediations. Offline evaluation (fixtures and the RCAEval benchmark) simulates
+the same fragmentation with generated identifiers for a log, an APM-style and a user-experience namespace.
 
 > **Design thesis:** the model reads and reasons; deterministic code verifies anything where being wrong is expensive.
 
@@ -16,7 +18,11 @@ approved dependency stack, and deterministic verification.
 
 - The system runs end to end **offline**: on generated fixtures and on the RCAEval benchmark, using the deterministic
   rule-based provider. No API key or network is needed.
-- Hosted-model runs, live vendor (MCP) integration, Docker deployment and remote CI have **not** been accepted yet.
+- With a **hosted model** (Claude Sonnet 5.5 through the Anthropic API) it investigates fixtures, benchmark cases and
+  **live** incidents replayed into Grafana Cloud Prometheus and Tempo and Splunk Cloud, read through the vendors' MCP
+  servers and query APIs.
+- It is **deployed** as a container on Azure App Service behind Microsoft Entra ID sign-in, with infrastructure in
+  Bicep and CI/CD in GitHub Actions (see "Deploying to Azure").
 
 ## Quick start
 
@@ -27,7 +33,7 @@ python -m venv .venv
 source .venv/bin/activate          # Windows: .venv\Scripts\activate
 python -m pip install -r requirements.txt
 
-python -m pytest -q tests          # 241 tests, no keys/network/downloads
+python -m pytest -q tests          # 397 tests, no keys/network/downloads
 python -m ruff check nidan tests scripts/check_gate.py
 ```
 
@@ -397,8 +403,6 @@ If Splunk Cloud restricts source IPs, add the Web App's outbound addresses (Infr
 - **Rotate a secret**: new version in Key Vault, then restart the Web App.
 - **Restarts** (deployments, platform maintenance) stop playing replays where they are: resume them from the
   Ingestion tab within about 2 hours (Prometheus accepts samples up to about 2 hours old).
-- **Cost**: about ₹3,000–3,200 per month for Azure (B2 plan, registry, storage, logs); budget alerts at 50/80/100%
-  of ₹3,500. Model runs are billed by Anthropic as before. Delete the resource group when the project ends.
 
 ## Repository layout
 
