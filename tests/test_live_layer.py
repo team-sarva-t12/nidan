@@ -866,7 +866,7 @@ class PrometheusAPI:
 def _prometheus(server: PrometheusAPI) -> object:
     from nidan.access.live_tools import PrometheusHTTP
 
-    return PrometheusHTTP("https://prometheus-prod-43.grafana.net/api/prom", "3799708", "read-token",
+    return PrometheusHTTP("https://prometheus-prod-00.grafana.net/api/prom", "100000", "read-token",
                           transport=httpx.MockTransport(server))
 
 
@@ -967,7 +967,7 @@ def test_api_accepts_prometheus_over_https_in_place_of_an_mcp_endpoint(tmp_path,
         response = client.post("/investigate/live")
         assert response.status_code == 503 and "NIDAN_PROMETHEUS_READ_TOKEN" in response.json()["detail"]
     https = Settings(_env_file=None, mcp_endpoints=two, prometheus_read_token="t",
-                     prometheus_remote_write_url="https://prometheus-prod-43.grafana.net/api/prom/push")
+                     prometheus_remote_write_url="https://prometheus-prod-00.grafana.net/api/prom/push")
     monkeypatch.setattr(main, "settings", https)
     monkeypatch.setattr(live_tools, "settings", https)
     with TestClient(main.create_app()) as client:
