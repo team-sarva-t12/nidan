@@ -251,12 +251,19 @@ class Scanner:
 
     def scan(self, intake: Intake, *, now: datetime | None = None) -> list[dict[str, Any]]:
         """One candidate per application with matching signals, strongest first."""
+        return self.scan_with_problems(intake, now=now)[0]
+
+    def scan_with_problems(self, intake: Intake, *,
+                           now: datetime | None = None) -> tuple[list[dict[str, Any]], list[str]]:
+        """(candidates, problems): problems name each application whose telemetry could not be read, so a
+        broken connection is not reported as a quiet system (INC-077 on the hosted app)."""
         end = now or datetime.now(UTC)
         start = end - timedelta(minutes=intake.minutes)
         with ThreadPoolExecutor(max_workers=len(intake.applications) or 1, thread_name_prefix="intake") as pool:
             results = list(pool.map(lambda app: self._one(app, intake, start, end), intake.applications))
         candidates = [item for item in results if item["signals"]]
-        return sorted(candidates, key=lambda item: -item["strength"])
+        problems = [f"{item['namespace']}: {item['note']}" for item in results if item["note"]]
+        return sorted(candidates, key=lambda item: -item["strength"]), problems
 
     def _one(self, namespace: str, intake: Intake, start: datetime, end: datetime) -> dict[str, Any]:
         from nidan.access.live_tools import live_metric_names
@@ -302,5 +309,7 @@ def summarise(signals: Sequence[Mapping[str, Any]]) -> str:
             parts.append(f"failed spans on {signal['service']} ×{signal['count']}")
         else:
             label = SYMPTOMS[signal["category"]][0]
-            parts.append(f"{label} on {signal['service']} (z {signal['z_score']})")
+            # A rise from a flat (often zero) baseline has an astronomically large z: say what it means instead.
+            strength = f"z {signal['z_score']}" if abs(signal["z_score"]) < 1e6 else "from a flat baseline"
+            parts.append(f"{label} on {signal['service']} ({strength})")
     return "; ".join(parts)

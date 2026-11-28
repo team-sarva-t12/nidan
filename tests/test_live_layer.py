@@ -877,7 +877,8 @@ def test_prometheus_over_https_reads_the_replay_window_with_two_fixed_gets() -> 
     anomalies = LiveTool("detect_anomalies", {}, case_id="live", window=window, apm="tempo",
                          prometheus_http=reader)()
     assert {item.service for item in anomalies} == {"checkoutservice"}
-    assert anomalies[0].query.startswith('{namespace="online-boutique"} for 23 replayed metric families from')
+    assert anomalies[0].query.startswith(
+        f'{{namespace="online-boutique"}} for {len(live_metric_names())} replayed metric families from')
     entities = LiveTool("list_entities", {}, case_id="live", window=window, prometheus_http=reader)(
         backend="prometheus")
     assert [(item.payload["backend_id"], item.service) for item in entities] == [
@@ -1110,7 +1111,7 @@ def test_live_knowledge_documents_use_the_same_blind_payload_as_fixture_tools(mo
 
 # ---------------------------------------------------------------- incident memory (confirmed postmortems)
 
-def _live_record(investigation_id: str = "a" * 32) -> dict:
+def _live_record(investigation_id: str = "a" * 32, provider: str = "anthropic") -> dict:
     """A saved live run record, as the API writes it, for a checkoutservice CPU incident."""
     anomaly = {"kind": "anomaly", "service": "checkoutservice", "source": "prometheus", "observation_id": "o1",
                "payload": {"metric": "container_cpu_usage_seconds_total:rate", "direction": "increase",
@@ -1118,7 +1119,7 @@ def _live_record(investigation_id: str = "a" * 32) -> dict:
     logs = {"kind": "logs", "service": "unknown", "source": "splunk", "observation_id": "o2",
             "payload": {"records": [{"fault_signature": "cpu_saturation", "severity": "error",
                                      "template": "worker queue full"}]}}
-    return {"run_id": f"api-{investigation_id}", "live_window": REPLAY,
+    return {"run_id": f"api-{investigation_id}", "live_window": REPLAY, "provider": provider,
             "events": [{"stage": "triage", "update": {"observations": [anomaly, logs]}}],
             "verdict": {"remediation": {"action_class": "scale_capacity", "description": "add worker capacity"}}}
 
@@ -1142,6 +1143,28 @@ def test_a_confirmed_incident_becomes_a_retrievable_postmortem(tmp_path) -> None
     assert document["document_type"] == "incident_memory" and document["service"] is None, "unscoped library"
     assert memory.delete(entry["memory_id"], path) and memory.load(path) == []
     assert not memory.delete(entry["memory_id"], path)
+
+
+def test_memory_retrieves_only_hosted_model_diagnoses(tmp_path) -> None:
+    from nidan.knowledge import memory
+
+    runs = tmp_path / "runs"
+    runs.mkdir()
+    hosted = memory.entry_from_run(_live_record("a" * 32), service="checkoutservice", fault_type="cpu_saturation")
+    offline = memory.entry_from_run(_live_record("b" * 32, provider="offline"), service="checkoutservice",
+                                    fault_type="disk_pressure")
+    assert hosted["provider"] == "anthropic" and offline["provider"] == "offline"
+    # Entries saved before the provider was stored: looked up in their run record; untraceable ones are left out.
+    legacy_hosted = {key: value for key, value in {**hosted, "memory_id": "mem-00000000000c",
+                                                    "run_id": "api-" + "c" * 32}.items() if key != "provider"}
+    legacy_offline = {**legacy_hosted, "memory_id": "mem-00000000000d", "run_id": "api-" + "d" * 32}
+    legacy_unknown = {**legacy_hosted, "memory_id": "mem-00000000000e", "run_id": "api-" + "e" * 32}
+    (runs / ("api-" + "c" * 32 + ".json")).write_text(json.dumps(_live_record("c" * 32)), encoding="utf-8")
+    (runs / ("api-" + "d" * 32 + ".json")).write_text(json.dumps(_live_record("d" * 32, provider="offline")),
+                                                      encoding="utf-8")
+    entries = [hosted, offline, legacy_hosted, legacy_offline, legacy_unknown]
+    kept = [document["id"] for document in memory.documents(entries=entries, runs=runs)]
+    assert kept == [hosted["memory_id"], "mem-00000000000c"], "offline and untraceable entries are never retrieved"
 
 
 def _memory_run(use_memory: bool) -> list:
@@ -1190,16 +1213,21 @@ def test_memory_endpoints_confirm_list_and_forget(tmp_path, monkeypatch: pytest.
     runs.mkdir(parents=True)
     (runs / ("api-" + "a" * 32 + ".json")).write_text(json.dumps(_live_record()), encoding="utf-8")
     (runs / ("api-" + "b" * 32 + ".json")).write_text(json.dumps({"run_id": "api-" + "b" * 32}), encoding="utf-8")
+    (runs / ("api-" + "f" * 32 + ".json")).write_text(json.dumps(_live_record("f" * 32, provider="offline")),
+                                                      encoding="utf-8")
     body = {"investigation_id": "a" * 32, "service": "checkoutservice", "fault_type": "cpu_saturation"}
     with TestClient(main.create_app()) as client:
         assert client.get("/memory").json() == []
         assert client.post("/memory", json={**body, "investigation_id": "c" * 32}).status_code == 404
         assert client.post("/memory", json={**body, "investigation_id": "b" * 32}).status_code == 409, "not live"
         assert client.post("/memory", json={**body, "fault_type": "cpu"}).status_code == 422
+        offline = client.post("/memory", json={**body, "investigation_id": "f" * 32})
+        assert offline.status_code == 409 and "hosted model" in offline.json()["detail"], "offline runs refused"
         saved = client.post("/memory", json=body)
         assert saved.status_code == 201 and saved.json()["incident"] == "INC-076", "incident from the replay run"
         memory_id = saved.json()["memory_id"]
-        assert [item["memory_id"] for item in client.get("/memory").json()] == [memory_id]
+        listed = client.get("/memory").json()
+        assert [item["memory_id"] for item in listed] == [memory_id] and listed[0]["retrievable"] is True
         assert client.delete("/memory/" + memory_id).json() == {"deleted": memory_id}
         assert client.delete("/memory/" + memory_id).status_code == 404
 
@@ -1347,6 +1375,28 @@ def test_intake_and_recent_endpoints(tmp_path, monkeypatch: pytest.MonkeyPatch) 
                 - datetime.fromisoformat(case["live_window"]["window_start"]))
         assert span.total_seconds() == 20 * 60 and case["report"] == "go and check cpu issue"
         assert client.post("/investigate/live", json={"namespace": "online-boutique", "minutes": 5}).status_code == 422
+    disk = SimpleNamespace(service="checkoutservice", payload={
+        "metric": "container_fs_writes_bytes_total:rate", "onset": "2026-11-28T10:45:53Z", "z_score": 6.1e14,
+        "direction": "increase"})
+
+    def detect(ns, start, end, families):  # INC-077: a disk fault, reported as an exception
+        if ns == "train-ticket":
+            raise ToolError("Prometheus returned HTTP 401")
+        return [disk] if ns == "online-boutique" and (families is None or "container_fs_writes_bytes_total"
+                                                       in families) else []
+
+    monkeypatch.setattr(main, "_live_scanner", lambda: Scanner(detect=detect, error_spans=None,
+                                                               replay_for=lambda ns, start, end: None))
+    with TestClient(main.create_app()) as client:
+        broken = client.post("/intake", json={"text": "an application exception in the last 2 hours"}).json()
+        assert broken["candidates"] == [] and broken["problems"] == ["train-ticket: metrics: Prometheus returned "
+                                                                     "HTTP 401"]
+        assert broken["message"].startswith("Could not check every application"), "never 'nothing to investigate'"
+        other = client.post("/intake", json={"text": "exception in online-boutique in the last 2 hours"}).json()
+        assert other["candidates"] == [] and [c["namespace"] for c in other["other_signals"]] == ["online-boutique"]
+        assert "Other signals were found (online-boutique: Disk I/O on checkoutservice (from a flat baseline))" \
+            in other["message"], other["message"]
+        assert "Nothing to investigate" not in other["message"]
     monkeypatch.setattr(main, "settings", Settings(_env_file=None))
     with TestClient(main.create_app()) as client:
         assert client.post("/intake", json={"text": "write me a poem"}).json()["accepted"] is False, "no stack needed"
@@ -1542,3 +1592,19 @@ def test_replays_leave_the_page_after_6_hours_and_stay_investigable_for_7_days(t
     assert json.loads((live / "replays-archive.json").read_text()) == [stale], "nothing is deleted"
     assert upload.prune_replays(now, live, keep={playing["run_id"]}) == [], "pruning twice is a no-op"
     assert upload.prune_replays(now, live) == [playing["run_id"]]
+
+
+def test_a_live_stack_without_a_user_experience_backend_is_not_offered_get_user_impact() -> None:
+    """INC-077: offered anyway, the model called get_user_impact with a service name and lost an investigate read."""
+    from nidan.access.live_tools import TOOL_DESCRIPTIONS, build_live_tools
+
+    stack = ["prometheus", "splunk", "tempo"]
+    three = build_live_tools({"case_id": "live-x", "mcp_clients": {}, "live_backends": stack})
+    assert {tool.name for tool in three} == set(TOOL_DESCRIPTIONS) - {"get_user_impact"}
+    four = build_live_tools({"case_id": "live-y", "mcp_clients": {}})  # the four-vendor live path is unchanged
+    assert {tool.name for tool in four} == set(TOOL_DESCRIPTIONS)
+
+
+def test_replay_sends_page_cache_and_process_memory() -> None:
+    """Disk writes fill the page cache, which memory usage also counts: these two tell a disk fault from a leak."""
+    assert {"container_memory_cache", "container_memory_rss"} <= set(live_metric_names())

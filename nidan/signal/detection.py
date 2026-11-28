@@ -69,11 +69,42 @@ def _first_sustained(z_scores: np.ndarray, start: int) -> int | None:
     return None
 
 
-def detect_anomalies(frame: pd.DataFrame) -> list[Anomaly]:
+def fill_absent_counter_rates(frame: pd.DataFrame) -> pd.DataFrame:
+    """Give a counter rate that starts late a zero rate for the earlier samples its own service already had.
+
+    A counter series can be absent until the fault creates it: in INC-077 (a disk fault) the container's
+    filesystem-write counter has no samples at all before the injection. Its own first half is then already
+    the fault period, so the median/MAD baseline cannot see it. Absence of a counter means nothing was
+    counted, so its rate there is zero. Only rates (normalized counters) are filled, never gauges, and only at
+    timestamps where the same service reported other metrics, so a service that started late is not flagged.
+    A gap shorter than a detection window is left alone: every rate loses its counter's first sample anyway.
+    """
+    if frame.empty:
+        return frame
+    chunks = [frame]
+    by_service = {service: group["timestamp"].drop_duplicates().sort_values()
+                  for service, group in frame.groupby("service")}
+    for (service, metric), group in frame.groupby(["service", "metric"], sort=True):
+        if not str(metric).endswith(":rate"):
+            continue
+        stamps = by_service[service]
+        earlier = stamps[stamps < group["timestamp"].min()].tolist()
+        if len(earlier) >= _SUSTAINED_RUN * 2:
+            template = group.iloc[[0]]
+            fill = template.loc[template.index.repeat(len(earlier))].copy()
+            fill["timestamp"] = earlier
+            fill["value"] = 0.0
+            chunks.append(fill)
+    return pd.concat(chunks, ignore_index=True) if len(chunks) > 1 else frame
+
+
+def detect_anomalies(frame: pd.DataFrame, *, absent_counters_as_zero: bool = False) -> list[Anomaly]:
     """Find the earliest sustained robust deviation per service/metric from its own baseline.
 
     A median/MAD baseline is used because telemetry has spikes and heavy tails; the
     sustained-run requirement avoids making a single noisy sample an incident onset.
+    absent_counters_as_zero (live telemetry): see fill_absent_counter_rates. The frozen benchmark keeps the
+    default, so its results do not change.
     """
     required = {"timestamp", "service", "metric", "value"}
     missing = required - set(frame.columns)
@@ -83,7 +114,10 @@ def detect_anomalies(frame: pd.DataFrame) -> list[Anomaly]:
         return []
 
     anomalies: list[Anomaly] = []
-    ordered = normalize_counter_metrics(frame).sort_values("timestamp", kind="stable")
+    normalized = normalize_counter_metrics(frame)
+    if absent_counters_as_zero:
+        normalized = fill_absent_counter_rates(normalized)
+    ordered = normalized.sort_values("timestamp", kind="stable")
     for (service, metric), group in ordered.groupby(["service", "metric"], sort=True):
         values = group["value"].astype(float).to_numpy()
         timestamps = group["timestamp"].tolist()

@@ -142,7 +142,7 @@ investigate it through live tools.
 - **Nothing reveals the answer.** No label, field or attribute names the case (the folder is the root cause and
   fault). Private files (`data/live/catalog.json`, `data/live/runs/`) are git-ignored; agents use
   `data/live/incidents.json` and `data/live/replays.json`.
-- **Within free limits.** 23 metric families (about 1,000 series over all applications, under the 10,000 cap);
+- **Within free limits.** 25 metric families (about 1,100 series over all applications, under the 10,000 cap);
   Splunk stops at `--splunk-daily-mb` per day. Two replays of one application are kept at least 6 minutes apart.
 - **Splunk Cloud trial TLS.** Trial HEC (port 8088) serves Splunk's stock self-signed certificate. `trust-splunk`
   pins that exact certificate (not Splunk's shared CA, whose key ships with every Splunk download); uploads then
@@ -319,12 +319,16 @@ Nidan runs as one container on Azure App Service (Linux B2, Central India) behin
 Secrets come from Key Vault; the image comes from Azure Container Registry; GitHub Actions signs in to Azure with
 OIDC, so GitHub stores no secrets. Everything is operated from the GitHub Actions tab and the Azure portal.
 
+The organisation is on **GitHub Free**: a private repository has no required reviewers and no branch protection.
+So merging to `main` is the approval for a deployment, infrastructure changes are previewed and applied in two
+deliberate runs, and the team rule is to change `main` only through reviewed pull requests whose CI is green.
+
 | Workflow | When | What |
 |---|---|---|
 | `ci.yml` | Every pull request to `main`; called by `deploy.yml` | Ruff, tests, image build + `/health` check, secret scan (gitleaks) |
-| `deploy.yml` | Every merge to `main`; by hand with `image_tag` to roll back | CI, build and push `nidan:<commit>`, **approval** (`production`), switch image, verify `/health`, automatic rollback |
-| `seed-data.yml` | By hand | Fetch the 87 RCAEval cases from Zenodo, verify every SHA-256, upload to the share (**approval**) |
-| `infra.yml` | Pull requests touching `infra/`; by hand | Compile and lint Bicep; what-if preview; apply after **approval** (`infrastructure`) |
+| `deploy.yml` | Every merge to `main`; by hand with `image_tag` to roll back | CI, build and push `nidan:<commit>`, switch image, verify `/health`, automatic rollback |
+| `seed-data.yml` | By hand | Fetch the 87 RCAEval cases from Zenodo, verify every SHA-256, upload to the share |
+| `infra.yml` | Pull requests touching `infra/`; by hand with mode `preview` or `apply` | Compile and lint Bicep; what-if preview; `apply` makes the changes |
 
 ### Roles on the hosted app
 
@@ -349,17 +353,18 @@ confirm or delete incident memory. State-changing requests must come from the pa
      Key Vault Secrets User, Key Vault Secrets Officer, Website Contributor, Storage File Data Privileged
      Contributor, Reader. `gh-nidan-deploy` gets its roles from the Bicep, not by hand.
 3. **GitHub** (repository Settings):
-   - Environments: `production` and `infrastructure` with you as required reviewer and deployment branch `main`;
-     `infrastructure-preview` with deployment branch `main` and no reviewer.
+   - Environments `production`, `infrastructure` and `infrastructure-preview`, each with *Deployment branches and
+     tags* set to selected branch `main` (GitHub Free offers no required reviewers on private repositories).
    - Actions variables (Secrets and variables > Actions > Variables, repository level; identifiers, not secrets):
      `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`, `RESOURCE_GROUP=rg-nidan-prod`, `AZURE_CLIENT_ID` (gh-nidan-deploy's
      client ID), `AZURE_INFRA_CLIENT_ID` (gh-nidan-infra's client ID), `DEPLOY_PRINCIPAL_ID` (object ID of
      gh-nidan-deploy's *enterprise application*), `OWNER_PRINCIPAL_ID` (your user object ID), `BUDGET_EMAIL`,
      `NIDAN_WEB_CLIENT_ID` (empty for now). After step 4 also `APP_URL`, `WEBAPP_NAME`, `ACR_NAME`, `STORAGE_ACCOUNT`.
-   - Branch protection on `main`: pull request with 1 approval, stale approvals dismissed, required checks
-     `lint-test`, `docker-build` and `secret-scan`, branch up to date, no force pushes.
+   - Branch protection is not available on GitHub Free for private repositories: by team rule, merge to `main` only
+     through a reviewed pull request whose `lint-test`, `docker-build` and `secret-scan` checks are green.
 4. **Infrastructure**: set `budgetStartDate` in `infra/main.parameters.json` to the first day of the current or
-   next month, then Actions > Infrastructure > Run workflow. Read the what-if preview, approve `apply`. Copy the
+   next month, then Actions > Infrastructure > Run workflow with mode `preview`. Read the what-if summary, then run
+   it again with mode `apply`. Copy the
    outputs into the repository variables listed in step 3. Billing starts here.
 5. **Secrets** (Key Vault `kv-nidan-prod-…` > Secrets > Generate/Import; values from your local `.env`, without
    any trailing `# …` comment): `anthropic-api-key`, `langfuse-endpoint`, `langfuse-public-key`,
@@ -370,13 +375,14 @@ confirm or delete incident memory. State-changing requests must come from the pa
    `<APP_URL>/.auth/login/aad/callback` (Web) and ID tokens enabled. Add app roles `Nidan.Viewer` and
    `Nidan.Operator` (allowed member type: users). Create a client secret and store it in Key Vault as
    `nidan-web-client-secret`. In Enterprise applications > `nidan-web` > Properties set *Assignment required* to Yes,
-   then assign users and roles. Put its client ID in `NIDAN_WEB_CLIENT_ID` and run Infrastructure again: this turns
+   then assign users and roles. Put its client ID in `NIDAN_WEB_CLIENT_ID` and run Infrastructure again (`preview`,
+   then `apply`): this turns
    on App Service Authentication. Until it is on, Nidan answers every request except `/health` with "sign in
    required" (it trusts the sign-in header only when App Service sets `WEBSITE_AUTH_ENABLED`).
 7. **Data**: Actions > Seed RCAEval data > `upload` (about 10 minutes). With Azure Storage Explorer, copy from your
    machine into the share's `live/` folder: `catalog.json`, `incidents.json` and `splunk_hec_cert.pem` (the catalog
    is deterministic, so incident numbers match yours). Optionally copy `data/memory/` to `memory/`.
-8. **First deployment**: merge to `main` (or Actions > Deploy > Run workflow) and approve `production`. `/health`
+8. **First deployment**: Actions > Deploy > Run workflow on `main` (later, every merge deploys). `/health`
    then reports the commit, `rcaeval_cases: 87` and `catalog_ready: true`.
 
 If Splunk Cloud restricts source IPs, add the Web App's outbound addresses (Infrastructure output
@@ -384,8 +390,8 @@ If Splunk Cloud restricts source IPs, add the Web App's outbound addresses (Infr
 
 ### Day to day
 
-- **Deploy**: merge a reviewed pull request, then approve the waiting deployment. The container restarts: check the
-  Ingestion tab first, because playing replays stop (resume them afterwards) and running investigations are lost.
+- **Deploy**: merging a reviewed pull request deploys it. The container restarts, so check the Ingestion tab before
+  merging: playing replays stop (resume them afterwards) and running investigations are lost.
 - **Roll back**: Actions > Deploy > Run workflow with `image_tag` = the earlier commit's full SHA (the last 10 images
   are kept). A deployment whose new version never becomes healthy is rolled back automatically.
 - **Rotate a secret**: new version in Key Vault, then restart the Web App.

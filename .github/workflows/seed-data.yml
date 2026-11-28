@@ -1,7 +1,7 @@
 name: Seed RCAEval data
 # Rebuild the 87 RCAEval cases from Zenodo (record 14590730), verified file by file against the frozen
 # benchmark manifest, then (mode "upload") copy them to the Azure Files share the Web App mounts at /app/data.
-# "verify-only" fetches and checks without touching Azure. Needs approval in the "production" environment.
+# "verify-only" fetches and checks without touching Azure. Runs in the "production" environment (main only).
 
 on:
   workflow_dispatch:

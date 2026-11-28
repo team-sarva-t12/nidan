@@ -8,6 +8,8 @@ runbooks, so a recurring fault (the same service and fault again) finds its earl
 - Confirmed only: a wrong answer in memory would steer later investigations (the anchoring risk the decoy
   experiments measure), so nothing is stored automatically.
 - Live only, on request: fixture and benchmark runs never read memory, so evaluation results stay independent.
+- Hosted model only: an offline (rule-based) run cannot be remembered, and an entry from one (made before this
+  rule) is never retrieved, so memory holds only diagnoses the hosted model reasoned out and a person confirmed.
 - Local: data/memory/ is git-ignored (entries name incidents' root causes).
 """
 
@@ -25,9 +27,26 @@ from typing import Any
 from nidan.knowledge.store import fault_action_class
 
 MEMORY_FILE = Path("data/memory/incidents.json")
+RUNS_DIR = Path("data/runs")
 FAULT_CLASSES = ("cpu_saturation", "memory_leak", "disk_pressure", "network_delay", "packet_loss",
                  "code_exception", "connection_pool", "socket_failure", "unknown")
 _LOCK = threading.Lock()
+
+
+def hosted_provider(provider: object) -> bool:
+    """True for a run reasoned by a hosted model; False for the offline rules or an unknown provider."""
+    return isinstance(provider, str) and provider not in {"", "offline"}
+
+
+def entry_provider(entry: Mapping[str, Any], runs: Path) -> object:
+    """The provider stored with the entry, else (entries made before it was stored) its run record's."""
+    if "provider" in entry:
+        return entry["provider"]
+    record = runs / f"{entry.get('run_id', '')}.json"
+    try:
+        return json.loads(record.read_text(encoding="utf-8")).get("provider")
+    except (OSError, ValueError):
+        return None
 
 
 def load(path: Path = MEMORY_FILE) -> list[dict[str, Any]]:
@@ -85,6 +104,7 @@ def entry_from_run(record: Mapping[str, Any], *, service: str, fault_type: str, 
     return {
         "memory_id": "mem-" + hashlib.sha256(f"{run_id}/{service}/{fault_type}".encode()).hexdigest()[:12],
         "created": datetime.now(UTC).isoformat(timespec="seconds"), "incident": incident,
+        "provider": record.get("provider"),
         "namespace": window.get("namespace"), "window_start": window.get("window_start"),
         "window_end": window.get("window_end"), "run_id": run_id, "service": service, "fault_type": fault_type,
         "action_class": action_class, "symptoms": symptoms, "signatures": list(signatures),
@@ -111,16 +131,19 @@ def delete(memory_id: str, path: Path = MEMORY_FILE) -> bool:
     return True
 
 
-def documents(path: Path = MEMORY_FILE, entries: Sequence[Mapping[str, Any]] | None = None) -> list[dict[str, Any]]:
+def documents(path: Path = MEMORY_FILE, entries: Sequence[Mapping[str, Any]] | None = None,
+              runs: Path = RUNS_DIR) -> list[dict[str, Any]]:
     """Memory entries as knowledge documents, searched with the runbooks (document_type 'incident_memory').
 
     Unscoped (service None), like a postmortem library: an entry competes in every service's search on how
     well its text (service, fault, metrics, log signatures) matches the symptoms, so a recurring incident is
     found even when its service is not among the first retrieval candidates. The text names the service.
+    Entries from offline runs (or whose run cannot be traced to a hosted model) are left out.
     """
     return [
         {"id": item["memory_id"], "service": None, "fault_type": item["fault_type"],
          "action_class": item["action_class"], "source": "incident_memory", "is_decoy": False,
          "document_type": "incident_memory", "text": item["text"]}
         for item in (load(path) if entries is None else entries)
+        if hosted_provider(entry_provider(item, runs))
     ]

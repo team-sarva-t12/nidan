@@ -151,6 +151,28 @@ def test_detection_requires_a_sustained_change_and_orders_onset() -> None:
     assert anomalies[0].onset == start + timedelta(minutes=12)
 
 
+def test_a_counter_that_appears_with_the_fault_is_detected_only_when_absence_counts_as_zero() -> None:
+    """INC-077 (disk): the filesystem-write counter has no samples before the fault, so its own first half is
+    already the fault. Live detection counts the absence as a zero rate; the frozen benchmark keeps the default."""
+    import pandas as pd
+
+    start = datetime(2026, 1, 1, tzinfo=UTC)
+    rows = [{"timestamp": start + timedelta(minutes=index), "service": "checkout", "metric": "cpu", "value": 1.0}
+            for index in range(24)]
+    rows += [{"timestamp": start + timedelta(minutes=index), "service": "checkout",
+              "metric": "container_fs_writes_bytes_total", "value": 47_000.0 * (index - 11)}
+             for index in range(12, 24)]  # the counter exists only from minute 12, then grows steadily
+    rows += [{"timestamp": start + timedelta(minutes=index), "service": "cart",
+              "metric": "requests_total", "value": 10.0 * index} for index in range(20, 24)]  # a late, short series
+    frame = pd.DataFrame(rows)
+
+    assert detect_anomalies(frame) == [], "without filling, the series is its own (faulty) baseline"
+    (anomaly,) = detect_anomalies(frame, absent_counters_as_zero=True)
+    assert (anomaly.service, anomaly.metric) == ("checkout", "container_fs_writes_bytes_total:rate")
+    assert anomaly.onset == start + timedelta(minutes=13) and anomaly.direction == "increase"
+    assert anomaly.baseline_mean == 0.0, "nothing was written before the fault"
+
+
 def test_detection_rejects_malformed_telemetry() -> None:
     """Missing columns must fail clearly instead of yielding a false clean signal."""
     import pandas as pd

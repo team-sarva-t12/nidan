@@ -432,7 +432,7 @@ class LiveTool:
             vendor_tool = self._resolve("prometheus", "query")
             if (self._prometheus_http is not None and vendor_tool is None) or vendor_tool == "query_prometheus":
                 # A range query per replayed metric family over the window, at the replay's scrape step. One query
-                # per family keeps each reply small (a large application has ~70 services x 23 families).
+                # per family keeps each reply small (a large application has ~70 services x 25 families).
                 records = []
                 families = self._metrics or live_metric_names()
                 for metric in families:
@@ -466,7 +466,7 @@ class LiveTool:
                 _identifier("prometheus", f"k8s_container:{service}")
             return [
                 self._obs("anomaly", "prometheus", item.service, item.model_dump(mode="json"), query)
-                for item in detect_anomalies(frame)
+                for item in detect_anomalies(frame, absent_counters_as_zero=True)
             ]
         if self.name == "get_service_topology":
             namespace = str(kwargs.get("namespace", "tempo"))
@@ -797,12 +797,17 @@ def build_live_tools(
         raise ToolError("live unified mode requires a team-approved canonical mapping; use siloed live mode")
     replay = case.get("live_window")
     window = LiveWindow.from_replay(replay) if isinstance(replay, Mapping) else None
-    apm = apm_backend(case.get("live_backends"))
+    backends = case.get("live_backends")
+    apm = apm_backend(backends)
     reader = case.get("prometheus_http")
+    # A stack that names its vendors and has no user-experience backend gets no get_user_impact: offered anyway,
+    # the model called it with a service name and lost one of its investigate reads (INC-077).
+    no_experience = isinstance(backends, (list, tuple)) and bool(backends) and "experience" not in backends
     return [
         LiveTool(name, clients, case_id=str(case["case_id"]), knowledge_store=knowledge_store, window=window,
                  apm=apm, prometheus_http=reader if isinstance(reader, PrometheusHTTP) else None)
         for name in TOOL_DESCRIPTIONS
+        if not (no_experience and name == "get_user_impact")
     ]
 
 
