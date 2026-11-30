@@ -1,6 +1,15 @@
 # Nidan
 
-Agentic root cause analysis across siloed enterprise observability tools. Capstone project, Team SARVA (T-12).
+Agentic root cause analysis across siloed enterprise observability tools. Capstone project, Team SARVA (T-12),
+AI/ML in Practice, ePGD, IIT Bombay.
+
+| Team member | Area |
+|---|---|
+| Vaibhav Jain (Team Representative) | Agent and verification |
+| Ritu Johri | Access layer and live tools |
+| Soumyadeep Barman | Signal, data and live ingestion |
+| Sachin Mittal | Knowledge and retrieval |
+| Santhosha Nayak | Evaluation and platform |
 
 Incidents get investigated across vendor tools that share no schema and no entity identifiers. Live, Nidan reads
 Prometheus metrics, Tempo traces and Splunk logs (Grafana Cloud and Splunk Cloud), where the same service carries a
@@ -24,21 +33,98 @@ approved dependency stack, and deterministic verification.
 - It is **deployed** as a container on Azure App Service behind Microsoft Entra ID sign-in, with infrastructure in
   Bicep and CI/CD in GitHub Actions (see "Deploying to Azure").
 
-## Quick start
+## For evaluators: start here
 
-Requires **Python 3.11**.
+**1. The deployed application** — https://app-nidan-prod-6hiux.azurewebsites.net/ (sign in with the evaluator account
+shared with the submission; `/health` is public).
+
+1. *Investigation* tab: describe a problem in plain words (e.g. "something is wrong in online-boutique"), or pick a
+   completed replay window under *Live target*, choose the model (*Offline*, free, or *Hosted*, Claude Sonnet 5.5) and
+   click *Investigate*.
+2. Watch the 16 stages stream in, then read the diagnosis, verified and unverified claims, identity map and the
+   proposed remediation with its validation checks.
+3. *Ingestion* tab (Operator role): replay a benchmark incident into Prometheus, Tempo and Splunk as if it were
+   happening now; *Verify* reads Prometheus back.
+4. *Test RAG (retrieval-augmented generation).*
+   - **Runbook retrieval:** after any investigation, open *Inspect stage data* on the **retrieve** stage: the query built
+     from the evidence (log signatures and anomalous metrics) and the application's runbooks it retrieved, each with an
+     opaque id and a score.
+   - **Grounded remediation:** in the result, the remediation's validation shows *"proposal follows a retrieved
+     procedure for this service and action"*: a fix is accepted only if it follows a retrieved runbook.
+   - **Incident memory** (Hosted model, Operator role): after a hosted investigation of a completed replay window, click
+     *Confirm root cause* (service and fault) → investigate the same window again with **Use confirmed past incidents**
+     ticked → the result shows **"Similar past incident retrieved (1): Confirmed past incident …"**, and the memory
+     document appears in the retrieve stage data.
+
+> **RAG in Nidan, in one line:** retrieval grounds every proposed fix in a retrieved procedure, and a person-confirmed
+> diagnosis becomes a postmortem that a recurring incident retrieves. Only hosted-model diagnoses confirmed by a person
+> are remembered, so a wrong answer can never anchor later investigations.
+
+**2. Run it locally in five minutes, without any key or network access**
 
 ```bash
 python -m venv .venv
-source .venv/bin/activate          # Windows: .venv\Scripts\activate
+source .venv/bin/activate              # Windows: .venv\Scripts\activate
 python -m pip install -r requirements.txt
-
-python -m pytest -q tests          # 397 tests, no keys/network/downloads
-python -m ruff check nidan tests scripts/check_gate.py
+python -m pytest -q tests              # 397 tests, about one minute
+python -m uvicorn nidan.api.main:app --host 127.0.0.1 --port 8000 --workers 1
 ```
 
-For hosted-model runs, install `requirements-hosted.txt` as well. Then copy `.env.example` to `.env` and fill in pinned
-model versions, pricing and keys. **Never commit `.env`.**
+Open http://127.0.0.1:8000, choose source *Fixtures*, a case (e.g. `fixture-01`), model *Offline*, and click
+*Investigate*. With no `.env` file the server uses the free offline reasoner.
+
+**3. Where to read more** — the final report and slides submitted with this code; "Repository layout" and "Key files"
+below; each feature's section in this README.
+
+## Dependencies and environment setup
+
+- **Python 3.11** (tested with 3.11; the container uses `python:3.11.18-slim-bookworm`).
+- `requirements.txt`: the pinned core stack — LangGraph (agent state machine), pydantic and pydantic-settings (models
+  and configuration), pandas and numpy (telemetry), rank-bm25 (retrieval), httpx (MCP and HTTPS clients), FastAPI,
+  uvicorn and sse-starlette (API and live streaming), structlog (logs), pytest and ruff (tests and lint).
+- `requirements-hosted.txt`: the core stack plus the model SDKs (`anthropic`, `openai`), needed only for hosted-model
+  runs.
+- **Configuration**: every setting is a `NIDAN_*` environment variable, documented in `.env.example`. Copy it to `.env`
+  and fill in only what a feature needs. **Never commit `.env`.**
+
+| Feature | What it needs |
+|---|---|
+| Tests, offline investigations, fixture and benchmark evaluation | Nothing beyond `requirements.txt` (benchmark: the RCAEval data, see below) |
+| Hosted-model investigations | `requirements-hosted.txt`; `NIDAN_LLM_PROVIDER=anthropic`, `NIDAN_LLM_MODEL`, `NIDAN_LLM_MODEL_VERSION`, `NIDAN_ANTHROPIC_API_KEY`, `NIDAN_TOKEN_PRICING`, `NIDAN_USD_TO_INR` |
+| Live investigation | Grafana Cloud (Prometheus read token, Tempo MCP endpoint) and Splunk Cloud (MCP Server app): `NIDAN_MCP_ENDPOINTS`, `NIDAN_MCP_HEADERS`, `NIDAN_MCP_REVIEWED_TOOLS`, `NIDAN_PROMETHEUS_READ_TOKEN`, `NIDAN_PROMETHEUS_REMOTE_WRITE_*` |
+| Replaying incidents (ingestion) | `OTEL_EXPORTER_OTLP_*`, `NIDAN_PROMETHEUS_REMOTE_WRITE_*`, `NIDAN_SPLUNK_HEC_*` |
+| Agent tracing | Langfuse: `NIDAN_LANGFUSE_ENDPOINT`, `NIDAN_LANGFUSE_PUBLIC_KEY`, `NIDAN_LANGFUSE_SECRET_KEY` |
+| Deployment | An Azure subscription and GitHub Actions (see "Deploying to Azure") |
+
+Docker alternative: `docker compose -f docker/docker-compose.yml up` runs the API (port 8000) with a local Prometheus
+(9090) and a Grafana dashboard (3001) charting Nidan's own `/metrics`.
+
+## Testing
+
+```bash
+python -m pytest -q tests                       # 397 tests: no keys, no network, no downloads
+python -m ruff check nidan tests scripts        # lint (line length 120)
+```
+
+| File | What it tests |
+|---|---|
+| `tests/test_core.py` | Settings and fingerprints, anomaly detection, log templating, retrieval and decoys, validators, scoring, cache, runner, gate |
+| `tests/test_agent.py` | Tool namespaces and registry, every reasoning stage with fake model replies (valid, invalid, malformed), graph routing, providers, API streaming |
+| `tests/test_live_layer.py` | MCP protocol, query builders and validators (including injection), live tools against fake Prometheus, Tempo and Splunk servers, incident reports, memory, access control |
+| `tests/test_ingest.py` | Incident catalog, time shifting, no answer leakage, OTLP and Splunk payloads, certificate pinning, replay control, Zenodo seeding |
+
+Testing the running application:
+
+```bash
+curl http://127.0.0.1:8000/health                       # status, build, data readiness
+curl -X POST http://127.0.0.1:8000/investigate -H 'Content-Type: application/json' \
+     -d '{"case_id": "fixture-01", "provider": "offline"}'   # returns an investigation id and a stream URL
+curl -N "http://127.0.0.1:8000/investigate?investigation_id=<id>"   # live stage events (server-sent events)
+```
+
+The full live test (replay an incident, investigate it through the real tools, check Langfuse) follows the steps in
+"Replay RCAEval incidents into the live stack" and "Web page" below. GitHub Actions runs the lint, the tests, an image
+build with a `/health` check and a secret scan on every pull request.
 
 ## Running evaluations
 
@@ -415,10 +501,10 @@ nidan/
   knowledge/store.py   hybrid retrieval, corpus, decoys
   agent/               LangGraph state machine, reasoning nodes, providers (llm.py), offline reasoner
   verify/validators.py grounding, entity consistency, remediation checks
-  eval/                scoring, runner, cache, judge, compare
+  eval/                scoring, runner, cache, compare, optional judge
   data/                fixture generator, RCAEval loader
   ingest/              replay RCAEval incidents live into Prometheus, Tempo and Splunk
-  api/                 FastAPI + SSE, alerts, static trace viewer
+  api/                 FastAPI + SSE, incident reports, web page (static/index.html)
 tests/                 pytest suite (no keys, no network)
 scripts/               check_gate.py, run_ablations.sh, seed_rcaeval.py (RCAEval from Zenodo, hash-checked)
 docker/                Dockerfile, docker-compose.yml, prometheus.yml
@@ -428,13 +514,35 @@ data/baseline.json     committed CI reference
 data/runs/             committed run records (the evidence behind reported numbers)
 ```
 
+### Key files
+
+| File | What it does |
+|---|---|
+| `nidan/agent/graph.py` | The 16-stage LangGraph investigation: deterministic stages, gates (empty window, retry, abstain, repair), Langfuse trace export |
+| `nidan/agent/nodes.py` | The five reasoning tasks (reconcile, hypothesise, investigate, propagate, remediate), their JSON output schemas and compact prompts |
+| `nidan/agent/llm.py` | Model providers (Claude, offline, optional OpenAI-compatible), exact model-id pinning, pricing and metering |
+| `nidan/agent/offline.py` | The free rule-based reasoner answering the same tasks |
+| `nidan/verify/validators.py` | Claim verification, identity-link checks, the five remediation checks |
+| `nidan/access/registry.py` | Read-only tool registry: budgets, audit trail, error conversion |
+| `nidan/access/live_tools.py` | Live tools for Prometheus (HTTPS), Tempo and Splunk (MCP); query builders and validators |
+| `nidan/access/mcp.py` | Model Context Protocol client with read-only checks |
+| `nidan/access/tools.py`, `entities.py` | Fixture and benchmark tools; simulated vendor identifiers |
+| `nidan/signal/detection.py`, `logs.py` | Robust anomaly detection; log templating and fault signatures |
+| `nidan/knowledge/store.py`, `memory.py` | Runbook corpus and hybrid retrieval; confirmed-incident memory |
+| `nidan/data/fixtures.py`, `rcaeval.py` | Synthetic fixtures; RCAEval loader |
+| `nidan/ingest/` | Incident catalog, replay timing, OTLP and Splunk senders, verification (`python -m nidan.ingest`) |
+| `nidan/eval/runner.py`, `scoring.py` | Evaluation runs and ablation matrix; metrics |
+| `nidan/api/main.py`, `intake.py` | API, live investigations, access control; free-text incident reports |
+| `nidan/config/settings.py`, `nidan/models.py` | All settings and the ablation fingerprint; the shared domain types |
+| `infra/main.bicep`, `.github/workflows/` | Azure infrastructure; CI, deploy, infrastructure and data workflows |
+
 ## Contributing
 
-- Branch per change (e.g. `role1/mcp-splunk-client`). Never commit to `main`. Keep PRs small, with one reviewer.
+- Branch per change (e.g. `role1/mcp-splunk-client`). Never committed to `main` directly.
 - A PR states what changed, which research question it serves, what you tested, and before/after metrics.
 - No new dependency, file, public signature or result-affecting setting without team agreement. If a setting affects
   results, it goes into `ablation_fingerprint()`, `.env.example` and a cache-identity test.
-- Never regenerate `data/baseline.json` to make CI green; that needs a stated reason in the PR.
+
 
 ## Licence
 
